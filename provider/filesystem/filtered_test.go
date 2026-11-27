@@ -22,6 +22,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -241,4 +242,21 @@ func TestLoadIgnorePatterns_EmptyRootPath(t *testing.T) {
 	assert.Contains(t, patterns, "build/")
 	assert.Contains(t, patterns, "*.log")
 	assert.Len(t, patterns, 2)
+}
+
+func TestLoadIgnorePatterns_TrimsDeduplicatesAndWarns(t *testing.T) {
+	hook := test.NewGlobal()
+
+	// " build/ " in config, "build/" in CLI, and "[" in CLI (invalid)
+	patterns := LoadIgnorePatterns("", []string{" build/ "}, []string{"build/", "["})
+
+	// " build/ " is trimmed, so the CLI "build/" is a duplicate
+	// Should be deduplicated
+	assert.Equal(t, []string{"build/", "["}, patterns)
+
+	// "[" is not a valid glob, logged exactly once as a warning
+	assert.Len(t, hook.Entries, 1)
+
+	// The warning message should mention the invalid pattern and its source
+	assert.Contains(t, hook.LastEntry().Message, "'[' (from --ignore flag)")
 }
