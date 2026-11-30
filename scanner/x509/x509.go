@@ -18,6 +18,7 @@ package x509
 
 import (
 	"crypto/x509"
+	goerrors "errors"
 	"fmt"
 	"path/filepath"
         "strings"
@@ -337,6 +338,19 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getSignatureAlgorith
 			signature:        nil,
 		}, nil
 	default:
+		// crypto/x509 does not know every algorithm (e.g. SLH-DSA or composite signatures).
+		// Read the OID from the certificate instead of dropping the whole certificate.
+		if x509CertificateWithMetadata.SignatureAlgorithm == x509.UnknownSignatureAlgorithm {
+			if oid, named, isNamed, err := x509CertificateWithMetadata.getRawSignatureAlgorithmOID(); err == nil {
+				// We cannot split an unrecognized algorithm into hash and signature, so it *is* the composite hashAndSignature algorithm
+				hashAndSignature = getUnrecognizedSignatureAlgorithmComponent(path, oid, named, isNamed)
+				return signatureAlgorithmResult{
+					hashAndSignature: &hashAndSignature,
+					hash:             nil,
+					signature:        nil,
+				}, nil
+			}
+		}
 		return signatureAlgorithmResult{
 			hashAndSignature: nil,
 			hash:             nil,
@@ -348,6 +362,10 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getSignatureAlgorith
 // Generate the CycloneDX component for the public key
 func (x509CertificateWithMetadata *CertificateWithMetadata) getPublicKeyComponent() (cdx.Component, error) {
 	component, err := key.GenerateCdxComponent(x509CertificateWithMetadata.PublicKey)
+	if goerrors.Is(err, errors.ErrUnknownKeyAlgorithm) && x509CertificateWithMetadata.PublicKeyAlgorithm == x509.UnknownPublicKeyAlgorithm {
+		// crypto/x509 does not know every algorithm, so describe the key by the OID in the certificate
+		component, err = x509CertificateWithMetadata.getUnrecognizedPublicKeyComponent()
+	}
 	if err != nil {
 		return cdx.Component{}, err
 	}
@@ -382,6 +400,13 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getPublicKeyAlgorith
 		return getECDSAAlgorithmComponent(x509CertificateWithMetadata.path), nil
 	case x509.Ed25519:
 		return getEd25519AlgorithmComponent(x509CertificateWithMetadata.path), nil
+	case x509.UnknownPublicKeyAlgorithm:
+		// crypto/x509 does not know every algorithm, so read the OID from the certificate
+		oid, named, isNamed, _, err := x509CertificateWithMetadata.getRawPublicKeyAlgorithmOID()
+		if err != nil {
+			return cdx.Component{}, errors.ErrX509UnknownAlgorithm
+		}
+		return getUnrecognizedPublicKeyAlgorithmComponent(x509CertificateWithMetadata.path, oid, named, isNamed), nil
 	default:
 		return cdx.Component{}, errors.ErrX509UnknownAlgorithm
 	}
