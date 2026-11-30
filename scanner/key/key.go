@@ -51,8 +51,11 @@ func GenerateCdxComponent(key any) (*cdx.Component, error) {
 		return getDSAPublicKeyComponent(key), nil
 	case *ecdsa.PublicKey:
 		return getECDSAPublicKeyComponent(key), nil
-	case *ed25519.PublicKey:
+	case ed25519.PublicKey:
+		// crypto/x509 returns Ed25519 public keys by value
 		return getED25519PublicKeyComponent(key), nil
+	case *ed25519.PublicKey:
+		return getED25519PublicKeyComponent(*key), nil
 	case *ecdh.PublicKey:
 		return getECDHPublicKeyComponent(key), nil
 	case *rsa.PrivateKey:
@@ -135,10 +138,10 @@ func getECDSAPrivateKeyComponent(key *ecdsa.PrivateKey) *cdx.Component {
 	return c
 }
 
-func getED25519PublicKeyComponent(key *ed25519.PublicKey) *cdx.Component {
+func getED25519PublicKeyComponent(key ed25519.PublicKey) *cdx.Component {
 	c := getGenericPublicKeyComponent()
 	c.Name = "ED25519"
-	size := len([]byte(*key)) * 8
+	size := len(key) * 8
 	c.CryptoProperties.RelatedCryptoMaterialProperties.Size = &size
 	keyValue, err := x509.MarshalPKIXPublicKey(key)
 	if err == nil {
