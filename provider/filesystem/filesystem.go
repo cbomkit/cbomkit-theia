@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	log "github.com/sirupsen/logrus"
 
@@ -83,6 +84,12 @@ func (plainFilesystem PlainFilesystem) WalkDirSkipping(fn FilePathAnalysisFunc, 
 		}
 
 		if err != nil {
+			// A path that disappears, or a directory that is replaced by a file, during walk
+			// is skipped, so the scan doesn't abort.
+			if (goerrors.Is(err, fs.ErrNotExist) || goerrors.Is(err, syscall.ENOTDIR)) && path != plainFilesystem.rootPath {
+				log.WithField("path", path).Warn("Path disappeared or changed type during walk, skipping")
+				return nil
+			}
 			return err
 		}
 
