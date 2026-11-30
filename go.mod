@@ -13,7 +13,7 @@ require (
 	github.com/moby/go-archive v0.3.0
 	github.com/moby/moby/client v0.6.1
 	github.com/sirupsen/logrus v1.10.2
-	github.com/smallstep/pkcs7 v0.2.2
+	github.com/smallstep/pkcs7 v0.2.3
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
