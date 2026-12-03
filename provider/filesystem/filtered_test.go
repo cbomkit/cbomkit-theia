@@ -22,7 +22,10 @@ import (
 	"slices"
 	"testing"
 
+	log "github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewFilteredFilesystem_NoPatterns(t *testing.T) {
@@ -241,4 +244,24 @@ func TestLoadIgnorePatterns_EmptyRootPath(t *testing.T) {
 	assert.Contains(t, patterns, "build/")
 	assert.Contains(t, patterns, "*.log")
 	assert.Len(t, patterns, 2)
+}
+
+func TestLoadIgnorePatterns_TrimsDeduplicatesAndWarns(t *testing.T) {
+	// Capture log entries and restore the logger's hooks after the test.
+	logger := log.StandardLogger()
+	previousHooks := logger.ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { logger.ReplaceHooks(previousHooks) })
+	hook := test.NewGlobal()
+
+	// Trimming should deduplicate the valid pattern, and both invalid patterns should remain.
+	patterns := LoadIgnorePatterns("", []string{" build/ ", "["}, []string{"build/", "[", "[cli"})
+	assert.Equal(t, []string{"build/", "[", "[cli"}, patterns)
+
+	// Each invalid pattern should warn once and identify its first source.
+	entries := hook.AllEntries()
+	require.Len(t, entries, 2)
+	assert.Equal(t, log.WarnLevel, entries[0].Level)
+	assert.Contains(t, entries[0].Message, "'[' (from config file or THEIA_IGNORE)")
+	assert.Equal(t, log.WarnLevel, entries[1].Level)
+	assert.Contains(t, entries[1].Message, "'[cli' (from --ignore flag)")
 }
