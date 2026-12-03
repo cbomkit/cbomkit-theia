@@ -166,10 +166,15 @@ func initConfig() {
 
 	// Always ensure all plugins are set as default values
 	allPlugins := scanner.GetAllPluginNames()
-	viper.SetDefault("docker_host", "unix:///var/run/docker.sock")
-	viper.SetDefault("plugins", allPlugins)
-	viper.SetDefault("ignore", []string{})
-	viper.SetDefault("log_level", "info")
+	defaults := map[string]any{
+		"docker_host": "unix:///var/run/docker.sock",
+		"plugins":     allPlugins,
+		"ignore":      []string{},
+		"log_level":   "info",
+	}
+	for key, value := range defaults {
+		viper.SetDefault(key, value)
+	}
 
 	// Find and read the config file
 	if err := viper.ReadInConfig(); err != nil { // Handle errors reading the config file
@@ -181,7 +186,16 @@ func initConfig() {
 			return
 		}
 
-		err = viper.WriteConfig()
+		// Write only the defaults.
+		target := path
+		if cfgFile != "" {
+			target = cfgFile
+		}
+		defaultConfig := viper.New()
+		for key, value := range defaults {
+			defaultConfig.Set(key, value)
+		}
+		err = defaultConfig.WriteConfigAs(target)
 		if err != nil {
 			log.Error("Error in creating default configuration: ", err)
 			return
@@ -206,7 +220,15 @@ func initConfig() {
 			// Only update config if there are invalid/stale plugin names
 			if len(validPlugins) != len(configPlugins) {
 				viper.Set("plugins", validPlugins)
-				err = viper.WriteConfig()
+				// Rewrite only the config file's values, not bound flags.
+				fileConfig := viper.New()
+				fileConfig.SetConfigFile(viper.ConfigFileUsed())
+				fileConfig.SetConfigType(configType)
+				err = fileConfig.ReadInConfig()
+				if err == nil {
+					fileConfig.Set("plugins", validPlugins)
+					err = fileConfig.WriteConfig()
+				}
 				if err != nil {
 					log.Error("Error updating plugins in configuration: ", err)
 				}

@@ -25,6 +25,7 @@ import (
 	"github.com/cbomkit/cbomkit-theia/scanner"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // setupTest resets global state and prepares a temp config directory.
@@ -39,6 +40,9 @@ func setupTest(t *testing.T) string {
 	flag.Changed = false
 	// Reset the ignore flag's value
 	ignorePatterns = []string{}
+	// Reset the log level flag
+	logLevel = "info"
+	rootCmd.PersistentFlags().Lookup("log-level").Changed = false
 	cfgFile = ""
 	return t.TempDir()
 }
@@ -216,4 +220,39 @@ func TestConfigFile_AllPlugins_NoModification(t *testing.T) {
 	copy(expected, allPlugins)
 	sort.Strings(expected)
 	assert.Equal(t, expected, got)
+}
+
+// TestConfigFile_NewConfigDoesNotSaveFlags checks that the default config file
+// created on the first run does not persist --plugins values.
+func TestConfigFile_NewConfigDoesNotSaveFlags(t *testing.T) {
+	home := setupTest(t)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)             // For Windows
+	require.NoError(t, bindPersistentFlags()) // Bind --plugins and --log-level flags to viper
+	activatedPlugins = []string{"certificates"}
+	rootCmd.PersistentFlags().Lookup("plugins").Changed = true
+
+	initConfig()
+
+	content, err := os.ReadFile(filepath.Join(home, ".cbomkit-theia", "config.yaml"))
+	require.NoError(t, err)
+	for _, p := range scanner.GetAllPluginNames() {
+		assert.Contains(t, string(content), "- "+p)
+	}
+}
+
+// TestConfigFile_StalePluginCleanupDoesNotSaveFlags checks that when initConfig
+// rewrites an existing config file to remove unknown plugin names, it keeps
+// the file's own values and does not save the values of flags.
+func TestConfigFile_StalePluginCleanupDoesNotSaveFlags(t *testing.T) {
+	resolveWithWiring(t, "plugins:\n  - certificates\n  - nonexistent_plugin\nlog_level: warn\n", "--log-level", "debug")
+
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	content, err := os.ReadFile(filepath.Join(home, "config.yaml"))
+	require.NoError(t, err)
+	// Nonexistent plugin gets removed.
+	assert.NotContains(t, string(content), "nonexistent_plugin")
+	// The file's own log level is kept, not replaced by "--log-level debug".
+	assert.Contains(t, string(content), "log_level: warn")
 }
