@@ -55,8 +55,8 @@ func LoadIgnorePatterns(rootPath string, configPatterns []string, cliPatterns []
 		path := filepath.Join(rootPath, IgnoreFileName)
 		add(path, loadIgnoreFile(path))
 	}
-	// This is to identify where the patterns came from in the logs.
-	add("config file", configPatterns)
+	// The configured ignore list can come from the file or an environment override.
+	add("config file or THEIA_IGNORE", configPatterns)
 	add("--ignore flag", cliPatterns)
 
 	return patterns

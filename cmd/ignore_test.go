@@ -31,16 +31,22 @@ import (
 // returns ignore patterns the same way dir and image commands load them.
 func resolveWithWiring(t *testing.T, configYAML string, args ...string) []string {
 	t.Helper()
+
+	// Keep the test config and ignore settings independent of the host environment.
 	dir := setupTest(t)
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir) // os.UserHomeDir on Windows
+	t.Setenv("THEIA_IGNORE", "")
 	require.NoError(t, bindPersistentFlags())
 
+	// Use an explicit config only when the test supplies one.
 	if configYAML != "" {
 		cfgPath := filepath.Join(dir, "config.yaml")
 		require.NoError(t, os.WriteFile(cfgPath, []byte(configYAML), 0644))
 		args = append([]string{"--config", cfgPath}, args...)
 	}
+
+	// Resolve ignore patterns through the same configuration wiring as the scan commands.
 	require.NoError(t, rootCmd.ParseFlags(args))
 	initConfig()
 	return filesystem.LoadIgnorePatterns("", viper.GetStringSlice("ignore"), ignorePatterns)
