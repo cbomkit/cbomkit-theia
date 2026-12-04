@@ -129,7 +129,9 @@ func (certificatesPlugin *Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.B
 	for _, cert := range certificates {
 		components, dependencyMap, err := x509.GenerateCdxComponents(cert)
 		if err != nil {
-			log.WithError(err).Error("Error while adding certificate data to bom")
+			// A certificate we cannot describe is skipped, not a scan failure, so log where it was found
+			// and why it was skipped instead of failing the scan
+			log.WithField("path", cert.Path()).WithError(err).Warn("Skipping certificate")
 			continue
 		}
 		cyclonedx.AddComponents(bom, *components)
