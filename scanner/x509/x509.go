@@ -54,6 +54,11 @@ func NewX509CertificateWithMetadata(cert *x509.Certificate, path string) (*Certi
 	}, nil
 }
 
+// Path Get the location in the filesystem this certificate was found at
+func (x509CertificateWithMetadata *CertificateWithMetadata) Path() string {
+	return x509CertificateWithMetadata.path
+}
+
 // ParseCertificatesToX509CertificateWithMetadata Convenience function to parse der bytes into a slice of x509CertificateWithMetadata
 func ParseCertificatesToX509CertificateWithMetadata(der []byte, path string) ([]*CertificateWithMetadata, error) {
 	certs, err := x509.ParseCertificates(der)
@@ -341,21 +346,30 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getSignatureAlgorith
 			signature:        nil,
 		}, nil
 	default:
-		// crypto/x509 does not know every algorithm (e.g., ML-DSA before Go 1.27), so check the OID in the certificate
-		if oid, parameterSet, ok := x509CertificateWithMetadata.getMLDSASignatureParameterSet(); ok {
-			// Since there is no hash, ML-DSA *is* the composite hashAndSignature algorithm
-			hashAndSignature = getMLDSAAlgorithmComponent(path, parameterSet.identifier, oid)
+		// crypto/x509 does not know every algorithm (e.g., ML-DSA before Go 1.27, SLH-DSA or composite
+		// signatures), so read the algorithm identifier from the raw DER instead of dropping the certificate
+		oid, pqc, known, err := x509CertificateWithMetadata.getRawSignatureAlgorithm()
+		if err != nil {
+			// The algorithm is one we know, but the certificate breaks its specification
 			return signatureAlgorithmResult{
-				hashAndSignature: &hashAndSignature,
-				hash:             nil, // No hash, see: https://www.rfc-editor.org/rfc/rfc9881.html
+				hashAndSignature: nil,
+				hash:             nil,
 				signature:        nil,
-			}, nil
+			}, fmt.Errorf("%w: %v", errors.ErrX509UnknownAlgorithm, err)
 		}
+		if known {
+			hashAndSignature = getPQCAlgorithmComponent(path, pqc, oid)
+		} else {
+			hashAndSignature = getAlgorithmComponentFromOID(path, oid)
+		}
+		// Neither ML-DSA nor SLH-DSA has a hash, and an algorithm we only know by its OID cannot be split
+		// into a hash and a signature either, so it *is* the composite hashAndSignature algorithm.
+		// See: https://www.rfc-editor.org/rfc/rfc9881.html and https://www.rfc-editor.org/rfc/rfc9909.html
 		return signatureAlgorithmResult{
-			hashAndSignature: nil,
+			hashAndSignature: &hashAndSignature,
 			hash:             nil,
 			signature:        nil,
-		}, errors.ErrX509UnknownAlgorithm
+		}, nil
 	}
 }
 
@@ -363,8 +377,9 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getSignatureAlgorith
 func (x509CertificateWithMetadata *CertificateWithMetadata) getPublicKeyComponent() (cdx.Component, error) {
 	component, err := key.GenerateCdxComponent(x509CertificateWithMetadata.PublicKey)
 	if goerrors.Is(err, errors.ErrUnknownKeyAlgorithm) {
-		// crypto/x509 does not know every algorithm (e.g., ML-DSA before Go 1.27), so check the OID in the certificate
-		component, err = x509CertificateWithMetadata.getMLDSAPublicKeyComponent()
+		// crypto/x509 does not know every algorithm (e.g., ML-DSA before Go 1.27 or SLH-DSA),
+		// so describe the key by the OID in the certificate
+		component, err = x509CertificateWithMetadata.getRawPublicKeyComponent()
 	}
 	if err != nil {
 		return cdx.Component{}, err
@@ -401,26 +416,49 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getPublicKeyAlgorith
 	case x509.Ed25519:
 		return getEd25519AlgorithmComponent(x509CertificateWithMetadata.path), nil
 	default:
-		// crypto/x509 does not know every algorithm (e.g., ML-DSA before Go 1.27), so check the OID in the certificate
-		if oid, parameterSet, ok := x509CertificateWithMetadata.getMLDSAPublicKeyParameterSet(); ok {
-			return getMLDSAAlgorithmComponent(x509CertificateWithMetadata.path, parameterSet.identifier, oid), nil
+		// crypto/x509 does not know every algorithm (e.g., ML-DSA before Go 1.27 or SLH-DSA), and from
+		// Go 1.27 on it reports ML-DSA as its own algorithm, so read the OID from the certificate
+		oid, pqc, known, err := x509CertificateWithMetadata.getRawPublicKeyAlgorithm()
+		if err != nil {
+			// The algorithm is one we know, but the certificate breaks its specification
+			return cdx.Component{}, fmt.Errorf("%w: %v", errors.ErrX509UnknownAlgorithm, err)
 		}
-		return cdx.Component{}, errors.ErrX509UnknownAlgorithm
+		if known {
+			return getPQCAlgorithmComponent(x509CertificateWithMetadata.path, pqc, oid), nil
+		}
+		return getPublicKeyAlgorithmComponentFromOID(x509CertificateWithMetadata.path, oid), nil
 	}
 }
 
-// An ML-DSA parameter set with the size of its public key in bytes
-type mldsaParameterSet struct {
-	identifier    string
-	publicKeySize int
+// A post-quantum signature algorithm that crypto/x509 may not know, named from the OID in the
+// certificate. In X.509 the same OID identifies the public key and the signature algorithm, the
+// parameters have to be absent and the public key has a fixed size,
+// see: https://www.rfc-editor.org/rfc/rfc9881.html (ML-DSA)
+// and https://www.rfc-editor.org/rfc/rfc9909.html (SLH-DSA)
+type pqcAlgorithm struct {
+	name          string // the full name of the algorithm, e.g. "ML-DSA-44"
+	identifier    string // the parameter set, e.g. "44"
+	publicKeySize int    // the size of the public key in bytes
 }
 
-// OIDs of the ML-DSA parameter sets. In X.509 the same OID identifies the public key and the signature algorithm,
-// see: https://www.rfc-editor.org/rfc/rfc9881.html
-var mldsaParameterSets = map[string]mldsaParameterSet{
-	"2.16.840.1.101.3.4.3.17": {identifier: "44", publicKeySize: 1312},
-	"2.16.840.1.101.3.4.3.18": {identifier: "65", publicKeySize: 1952},
-	"2.16.840.1.101.3.4.3.19": {identifier: "87", publicKeySize: 2592},
+// OIDs of the ML-DSA (RFC 9881) and the pure SLH-DSA (RFC 9909, FIPS 205) parameter sets.
+// The HashSLH-DSA parameter sets are deliberately absent: they are reported by their OID instead.
+var pqcAlgorithmsByOID = map[string]pqcAlgorithm{
+	"2.16.840.1.101.3.4.3.17": {name: "ML-DSA-44", identifier: "44", publicKeySize: 1312},
+	"2.16.840.1.101.3.4.3.18": {name: "ML-DSA-65", identifier: "65", publicKeySize: 1952},
+	"2.16.840.1.101.3.4.3.19": {name: "ML-DSA-87", identifier: "87", publicKeySize: 2592},
+	"2.16.840.1.101.3.4.3.20": {name: "SLH-DSA-SHA2-128s", identifier: "128s", publicKeySize: 32},
+	"2.16.840.1.101.3.4.3.21": {name: "SLH-DSA-SHA2-128f", identifier: "128f", publicKeySize: 32},
+	"2.16.840.1.101.3.4.3.22": {name: "SLH-DSA-SHA2-192s", identifier: "192s", publicKeySize: 48},
+	"2.16.840.1.101.3.4.3.23": {name: "SLH-DSA-SHA2-192f", identifier: "192f", publicKeySize: 48},
+	"2.16.840.1.101.3.4.3.24": {name: "SLH-DSA-SHA2-256s", identifier: "256s", publicKeySize: 64},
+	"2.16.840.1.101.3.4.3.25": {name: "SLH-DSA-SHA2-256f", identifier: "256f", publicKeySize: 64},
+	"2.16.840.1.101.3.4.3.26": {name: "SLH-DSA-SHAKE-128s", identifier: "128s", publicKeySize: 32},
+	"2.16.840.1.101.3.4.3.27": {name: "SLH-DSA-SHAKE-128f", identifier: "128f", publicKeySize: 32},
+	"2.16.840.1.101.3.4.3.28": {name: "SLH-DSA-SHAKE-192s", identifier: "192s", publicKeySize: 48},
+	"2.16.840.1.101.3.4.3.29": {name: "SLH-DSA-SHAKE-192f", identifier: "192f", publicKeySize: 48},
+	"2.16.840.1.101.3.4.3.30": {name: "SLH-DSA-SHAKE-256s", identifier: "256s", publicKeySize: 64},
+	"2.16.840.1.101.3.4.3.31": {name: "SLH-DSA-SHAKE-256f", identifier: "256f", publicKeySize: 64},
 }
 
 // The outer structure of an X.509 certificate, see: https://datatracker.ietf.org/doc/html/rfc5280#section-4.1
@@ -436,62 +474,83 @@ type subjectPublicKeyInfo struct {
 	PublicKey asn1.BitString
 }
 
-// Get the OID and the ML-DSA parameter set of an algorithm identifier.
-// The parameters have to be absent, see: https://www.rfc-editor.org/rfc/rfc9881.html#section-2
-func getMLDSAParameterSet(algorithm pkix.AlgorithmIdentifier) (string, mldsaParameterSet, bool) {
-	if len(algorithm.Parameters.FullBytes) != 0 {
-		return "", mldsaParameterSet{}, false
+// Look up the OID of an algorithm identifier in pqcAlgorithmsByOID.
+// known is false for an OID that is not in the table; such an algorithm is only reported by its OID,
+// since we cannot know its primitive or key size without knowing the algorithm.
+// The error says why a certificate using an algorithm we do know breaks its specification, in which case
+// the certificate is dropped. Both ML-DSA and SLH-DSA require the parameters to be absent,
+// see: https://www.rfc-editor.org/rfc/rfc9881.html#section-2 and https://www.rfc-editor.org/rfc/rfc9909.html#section-3
+func lookupPQCAlgorithm(algorithm pkix.AlgorithmIdentifier) (oid string, pqc pqcAlgorithm, known bool, err error) {
+	if len(algorithm.Algorithm) == 0 {
+		return "", pqcAlgorithm{}, false, fmt.Errorf("algorithm identifier has no OID")
 	}
-	oid := algorithm.Algorithm.String()
-	parameterSet, ok := mldsaParameterSets[oid]
-	return oid, parameterSet, ok
+	oid = algorithm.Algorithm.String()
+	pqc, known = pqcAlgorithmsByOID[oid]
+	if !known {
+		return oid, pqcAlgorithm{}, false, nil
+	}
+	if len(algorithm.Parameters.FullBytes) != 0 {
+		return oid, pqc, true, fmt.Errorf("%v algorithm identifier has parameters, expected none", pqc.name)
+	}
+	return oid, pqc, true, nil
 }
 
-// Get the OID and the ML-DSA parameter set of the algorithm used by the issuer to sign this certificate
-func (x509CertificateWithMetadata *CertificateWithMetadata) getMLDSASignatureParameterSet() (string, mldsaParameterSet, bool) {
+// Get the OID and the algorithm the issuer used to sign this certificate, read from the raw DER encoding
+func (x509CertificateWithMetadata *CertificateWithMetadata) getRawSignatureAlgorithm() (string, pqcAlgorithm, bool, error) {
 	var cert certificate
 	if _, err := asn1.Unmarshal(x509CertificateWithMetadata.Raw, &cert); err != nil {
-		return "", mldsaParameterSet{}, false
+		return "", pqcAlgorithm{}, false, err
 	}
-	return getMLDSAParameterSet(cert.SignatureAlgorithm)
+	return lookupPQCAlgorithm(cert.SignatureAlgorithm)
 }
 
-// Get the OID and the ML-DSA parameter set of the public key in this certificate.
-// The public key has to have the size of its parameter set, see: https://www.rfc-editor.org/rfc/rfc9881.html#section-4
-func (x509CertificateWithMetadata *CertificateWithMetadata) getMLDSAPublicKeyParameterSet() (string, mldsaParameterSet, bool) {
+// Get the OID and the algorithm of the public key in this certificate, read from the raw DER encoding.
+// A public key of an algorithm we know has to have the size of its parameter set,
+// see: https://www.rfc-editor.org/rfc/rfc9881.html#section-4 and https://www.rfc-editor.org/rfc/rfc9909.html#section-5
+func (x509CertificateWithMetadata *CertificateWithMetadata) getRawPublicKeyAlgorithm() (string, pqcAlgorithm, bool, error) {
 	var publicKeyInfo subjectPublicKeyInfo
 	if _, err := asn1.Unmarshal(x509CertificateWithMetadata.RawSubjectPublicKeyInfo, &publicKeyInfo); err != nil {
-		return "", mldsaParameterSet{}, false
+		return "", pqcAlgorithm{}, false, err
 	}
-	oid, parameterSet, ok := getMLDSAParameterSet(publicKeyInfo.Algorithm)
-	if !ok || publicKeyInfo.PublicKey.BitLength != parameterSet.publicKeySize*8 {
-		return "", mldsaParameterSet{}, false
+	oid, pqc, known, err := lookupPQCAlgorithm(publicKeyInfo.Algorithm)
+	if err != nil || !known {
+		return oid, pqc, known, err
 	}
-	return oid, parameterSet, true
+	if publicKeyInfo.PublicKey.BitLength != pqc.publicKeySize*8 {
+		// Round up, so that a bit length that is not a whole number of bytes is still reported usefully
+		size := (publicKeyInfo.PublicKey.BitLength + 7) / 8
+		return oid, pqc, true, fmt.Errorf("%v public key is %v bytes, expected %v", pqc.name, size, pqc.publicKeySize)
+	}
+	return oid, pqc, true, nil
 }
 
-// Generate the CycloneDX component for an ML-DSA public key based on the OID in the certificate
-func (x509CertificateWithMetadata *CertificateWithMetadata) getMLDSAPublicKeyComponent() (*cdx.Component, error) {
-	oid, parameterSet, ok := x509CertificateWithMetadata.getMLDSAPublicKeyParameterSet()
-	if !ok {
-		return nil, errors.ErrUnknownKeyAlgorithm
+// Generate the CycloneDX component for a public key whose algorithm crypto/x509 does not know,
+// based on the OID in the certificate. The size is only reported for an algorithm we know.
+func (x509CertificateWithMetadata *CertificateWithMetadata) getRawPublicKeyComponent() (*cdx.Component, error) {
+	oid, pqc, known, err := x509CertificateWithMetadata.getRawPublicKeyAlgorithm()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errors.ErrUnknownKeyAlgorithm, err)
 	}
-	size := parameterSet.publicKeySize * 8
-	return &cdx.Component{
+	component := &cdx.Component{
 		Type:   cdx.ComponentTypeCryptographicAsset,
-		Name:   fmt.Sprintf("ML-DSA-%v", parameterSet.identifier),
+		Name:   oid,
 		BOMRef: uuid.New().String(),
 		CryptoProperties: &cdx.CryptoProperties{
 			AssetType: cdx.CryptoAssetTypeRelatedCryptoMaterial,
 			RelatedCryptoMaterialProperties: &cdx.RelatedCryptoMaterialProperties{
 				Type:   cdx.RelatedCryptoMaterialTypePublicKey,
-				Size:   &size,
 				Format: "DER", // The value is the DER encoded SubjectPublicKeyInfo
 				Value:  base64.StdEncoding.EncodeToString(x509CertificateWithMetadata.RawSubjectPublicKeyInfo),
 			},
 			OID: oid,
 		},
-	}, nil
+	}
+	if known {
+		size := pqc.publicKeySize * 8
+		component.Name = pqc.name
+		component.CryptoProperties.RelatedCryptoMaterialProperties.Size = &size
+	}
+	return component, nil
 }
 
 func getMD2AlgorithmComponent(path string) cdx.Component {
@@ -575,11 +634,31 @@ func getEd25519AlgorithmComponent(path string) cdx.Component {
 	return comp
 }
 
-func getMLDSAAlgorithmComponent(path string, parameterSet string, oid string) cdx.Component {
+// Generate the CycloneDX component for an ML-DSA or SLH-DSA signature algorithm
+func getPQCAlgorithmComponent(path string, pqc pqcAlgorithm, oid string) cdx.Component {
 	comp := getGenericSignatureAlgorithmComponent(path)
-	comp.Name = fmt.Sprintf("ML-DSA-%v", parameterSet)
-	comp.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = parameterSet
+	comp.Name = pqc.name
+	comp.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = pqc.identifier
 	comp.CryptoProperties.AlgorithmProperties.CryptoFunctions = &[]cdx.CryptoFunction{cdx.CryptoFunctionKeygen, cdx.CryptoFunctionSign, cdx.CryptoFunctionVerify}
+	comp.CryptoProperties.OID = oid
+	return comp
+}
+
+// Generate the CycloneDX component for a signature algorithm we only know by its OID. Whatever the OID
+// is, in the signature algorithm of a certificate it signs, so the primitive is known.
+func getAlgorithmComponentFromOID(path string, oid string) cdx.Component {
+	comp := getGenericSignatureAlgorithmComponent(path)
+	comp.Name = oid
+	comp.CryptoProperties.OID = oid
+	return comp
+}
+
+// Generate the CycloneDX component for a public key algorithm we only know by its OID.
+// NOTE: Without knowing the algorithm we cannot know whether it signs, encapsulates a key or does
+// something else, so neither the primitive nor the cryptoFunctions are claimed.
+func getPublicKeyAlgorithmComponentFromOID(path string, oid string) cdx.Component {
+	comp := getGenericPublicKeyAlgorithmComponent(path)
+	comp.Name = oid
 	comp.CryptoProperties.OID = oid
 	return comp
 }
