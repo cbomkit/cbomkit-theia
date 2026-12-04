@@ -337,8 +337,11 @@ func TestIssue227_MalformedMLDSACertificates(t *testing.T) {
 			der := changeCertificate(t, block, test.change)
 			certs, err := parseX509CertFromPath(der, "mldsa44.der")
 			if err != nil {
-				// crypto/x509 knows ML-DSA from Go 1.27 on and may reject the certificate itself
-				return
+				// From Go 1.27 on crypto/x509 knows ML-DSA and rejects a malformed certificate itself,
+				// so it never reaches the code under test. Skip rather than return, so that the lost
+				// coverage shows up in the test output instead of looking like a pass. The same checks
+				// still run over the SLH-DSA cases below, which share this code.
+				t.Skip("crypto/x509 rejected the certificate itself: " + err.Error())
 			}
 			if !assert.Len(t, certs, 1) {
 				return
@@ -467,8 +470,10 @@ func TestMalformedSLHDSACertificates(t *testing.T) {
 			der := changeCertificate(t, block, test.change)
 			certs, err := parseX509CertFromPath(der, "slhdsa_sha2_128s.der")
 			if err != nil {
-				// A future crypto/x509 may know SLH-DSA and reject the certificate itself
-				return
+				// A future crypto/x509 may know SLH-DSA and reject a malformed certificate itself,
+				// as it already does for ML-DSA from Go 1.27 on. Skip rather than return, so that the
+				// lost coverage shows up in the test output instead of looking like a pass.
+				t.Skip("crypto/x509 rejected the certificate itself: " + err.Error())
 			}
 			if !assert.Len(t, certs, 1) {
 				return
