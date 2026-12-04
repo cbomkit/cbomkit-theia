@@ -18,7 +18,6 @@ package pem
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -280,12 +279,7 @@ func opensshPublicKeyComponent(pubKeyBytes []byte) (cdx.Component, bool) {
 		return cdx.Component{}, false
 	}
 
-	rawPubKey := cryptoPubKey.CryptoPublicKey()
-	if edPubKey, ok := rawPubKey.(ed25519.PublicKey); ok {
-		rawPubKey = &edPubKey
-	}
-
-	component, err := key.GenerateCdxComponent(rawPubKey)
+	component, err := key.GenerateCdxComponent(cryptoPubKey.CryptoPublicKey())
 	if err != nil {
 		log.WithError(err).Debug("Could not describe OpenSSH public key algorithm; omitting key type metadata")
 		return cdx.Component{}, false
