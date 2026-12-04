@@ -17,8 +17,11 @@
 package pem
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/base64"
 	"encoding/pem"
 	"testing"
 
@@ -427,6 +430,7 @@ func TestGenerateCdxComponentsOpenSSHPassphraseProtectedKey(t *testing.T) {
 	assert.Equal(t, "ED25519", pubKey.Name)
 	assert.Equal(t, cdx.CryptoAssetTypeRelatedCryptoMaterial, pubKey.CryptoProperties.AssetType)
 	assert.Equal(t, cdx.RelatedCryptoMaterialTypePublicKey, pubKey.CryptoProperties.RelatedCryptoMaterialProperties.Type)
+	assertEd25519PublicKeyValue(t, pubKey)
 }
 
 // chacha20-poly1305@openssh.com is an AEAD construction with no applicable CryptoAlgorithmMode, so
@@ -465,6 +469,27 @@ func TestGenerateCdxComponentsOpenSSHChaCha20Poly1305(t *testing.T) {
 
 	pubKey := components[3]
 	assert.Equal(t, "ED25519", pubKey.Name)
+	assertEd25519PublicKeyValue(t, pubKey)
+}
+
+// assertEd25519PublicKeyValue checks that an OpenSSH Ed25519 public key is described with its size and
+// its PKIX encoded key value. crypto/ssh hands the key back as an ed25519.PublicKey value, which
+// key.GenerateCdxComponent only started accepting once the pointer-only type switch was fixed.
+func assertEd25519PublicKeyValue(t *testing.T, pubKey cdx.Component) {
+	t.Helper()
+	properties := pubKey.CryptoProperties.RelatedCryptoMaterialProperties
+	if assert.NotNil(t, properties.Size) {
+		assert.Equal(t, ed25519.PublicKeySize*8, *properties.Size)
+	}
+	raw, err := base64.StdEncoding.DecodeString(properties.Value)
+	if !assert.NoError(t, err) {
+		return
+	}
+	parsed, err := x509.ParsePKIXPublicKey(raw)
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.IsType(t, ed25519.PublicKey{}, parsed)
 }
 
 // Some tools mislabel a PKCS8 EncryptedPrivateKeyInfo as "PRIVATE KEY" instead of the standard
