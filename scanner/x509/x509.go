@@ -358,8 +358,8 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getSignatureAlgorith
 			signature:        nil,
 		}, nil
 	default:
-		// Read the signature identifier for algorithms outside the cases above.
-		identifier, err := x509CertificateWithMetadata.readSignatureAlgorithmIdentifier()
+		// Read the signature identifier and value for algorithms outside the cases above.
+		identifier, signatureValue, err := x509CertificateWithMetadata.readCertificateSignature()
 		if err != nil {
 			return signatureAlgorithmResult{}, fmt.Errorf("%w: %v", errors.ErrX509UnknownAlgorithm, err)
 		}
@@ -368,7 +368,7 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getSignatureAlgorith
 		oid := identifier.Algorithm.String()
 		hashAndSignature = getSignatureAlgorithmComponentFromOID(path, oid)
 		if definition, found := signatureAlgorithmDefinitionsByOID[oid]; found {
-			if err := definition.validateParameters(identifier); err != nil {
+			if err := definition.validateSignature(identifier, signatureValue.BitLength); err != nil {
 				return signatureAlgorithmResult{}, fmt.Errorf("%w: %v", errors.ErrX509UnknownAlgorithm, err)
 			}
 			definition.applyToComponent(&hashAndSignature)
@@ -450,12 +450,12 @@ type subjectPublicKeyInfo struct {
 	PublicKey asn1.BitString
 }
 
-func (x509CertificateWithMetadata *CertificateWithMetadata) readSignatureAlgorithmIdentifier() (pkix.AlgorithmIdentifier, error) {
+func (x509CertificateWithMetadata *CertificateWithMetadata) readCertificateSignature() (pkix.AlgorithmIdentifier, asn1.BitString, error) {
 	var cert certificate
 	if _, err := asn1.Unmarshal(x509CertificateWithMetadata.Raw, &cert); err != nil {
-		return pkix.AlgorithmIdentifier{}, err
+		return pkix.AlgorithmIdentifier{}, asn1.BitString{}, err
 	}
-	return cert.SignatureAlgorithm, nil
+	return cert.SignatureAlgorithm, cert.SignatureValue, nil
 }
 
 func (x509CertificateWithMetadata *CertificateWithMetadata) readSubjectPublicKeyInfo() (subjectPublicKeyInfo, error) {

@@ -22,6 +22,7 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -556,6 +557,46 @@ func TestMalformedSLHDSACertificates(t *testing.T) {
 			_, _, err = x509lib.GenerateCdxComponents(certs[0])
 			assert.ErrorIs(t, err, scannererrors.ErrX509UnknownAlgorithm)
 			assert.ErrorContains(t, err, test.reason)
+		})
+	}
+}
+
+func TestMalformedSLHDSASignatureLength(t *testing.T) {
+	// The RFC 9909 example uses the SHA2-128s parameter set with a 7,856-byte signature.
+	const expectedBits = 7856 * 8
+	der := readCertificateDER(t, "../../../testdata/slhdsa_certificate/dir/slhdsa_sha2_128s.pem")
+	var certificate testCertificate
+	_, err := asn1.Unmarshal(der, &certificate)
+	require.NoError(t, err)
+	require.Equal(t, expectedBits, certificate.SignatureValue.BitLength)
+
+	tests := []struct {
+		name      string
+		bitLength int
+	}{
+		{name: "one byte short", bitLength: expectedBits - 8},
+		{name: "one byte long", bitLength: expectedBits + 8},
+		{name: "one bit short", bitLength: expectedBits - 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// Encode a DER bit string of the wrong length so it still reaches the scanner's fallback.
+			changed := certificate
+			changed.SignatureValue = asn1.BitString{
+				Bytes:     make([]byte, (test.bitLength+7)/8),
+				BitLength: test.bitLength,
+			}
+			der, err := asn1.Marshal(changed)
+			require.NoError(t, err)
+			certs, err := parseX509CertFromPath(der, "slhdsa_sha2_128s.der")
+			require.NoError(t, err)
+			require.Len(t, certs, 1)
+
+			// A wrong-sized signature should skip the certificate and report the exact length mismatch.
+			components, _, err := x509lib.GenerateCdxComponents(certs[0])
+			require.ErrorIs(t, err, scannererrors.ErrX509UnknownAlgorithm)
+			assert.ErrorContains(t, err, fmt.Sprintf("SLH-DSA-SHA2-128s signature is %d bits, expected %d bits", test.bitLength, expectedBits))
+			assert.Nil(t, components)
 		})
 	}
 }
