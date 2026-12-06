@@ -130,6 +130,7 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getCertificateCompon
 		CryptoProperties: &cdx.CryptoProperties{
 			AssetType: cdx.CryptoAssetTypeCertificate,
 			CertificateProperties: &cdx.CertificateProperties{
+				SerialNumber:         serialNumberHex(x509CertificateWithMetadata.Certificate),
 				SubjectName:          x509CertificateWithMetadata.Subject.CommonName,
 				IssuerName:           x509CertificateWithMetadata.Issuer.CommonName,
 				NotValidBefore:       x509CertificateWithMetadata.NotBefore.Format(time.RFC3339),
@@ -155,6 +156,15 @@ type signatureAlgorithmResult struct {
 }
 
 // Generate the CycloneDX components for the algorithm used by the issuer to sign this certificate
+// serialNumberHex returns the certificate's serial number as upper-case hexadecimal without separators, or "" when the
+// certificate has none. Together with the issuer it identifies the certificate (RFC 5280, 4.1.2.2).
+func serialNumberHex(cert *x509.Certificate) string {
+	if cert == nil || cert.SerialNumber == nil {
+		return ""
+	}
+	return strings.ToUpper(cert.SerialNumber.Text(16))
+}
+
 func (x509CertificateWithMetadata *CertificateWithMetadata) getSignatureAlgorithmComponent() (signatureAlgorithmResult, error) {
 	path := x509CertificateWithMetadata.path
 	hashAndSignature := getGenericSignatureAlgorithmComponent(path)
