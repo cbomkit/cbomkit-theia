@@ -17,7 +17,6 @@
 package certificates
 
 import (
-	"encoding/pem"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,7 +25,6 @@ import (
 	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
 	"github.com/cbomkit/cbomkit-theia/scanner/x509"
 	log "github.com/sirupsen/logrus"
-	"github.com/smallstep/pkcs7"
 	"github.com/spf13/viper"
 
 	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
@@ -173,31 +171,6 @@ func parseX509CertFromPath(raw []byte, path string) ([]*x509.CertificateWithMeta
 	}
 
 	return x509.ParseCertificatesToX509CertificateWithMetadata(raw, path)
-}
-
-// Parse X.509 certificates from a PKCS7 file (PEM or raw DER format)
-func parsePKCS7FromPath(raw []byte, path string) ([]*x509.CertificateWithMetadata, error) {
-	der := raw
-	if block, _ := pem.Decode(raw); block != nil {
-		der = block.Bytes
-	}
-
-	pkcs7Object, err := pkcs7.Parse(der)
-	if err != nil || pkcs7Object == nil {
-		return make([]*x509.CertificateWithMetadata, 0), err
-	}
-
-	certsWithMetadata := make([]*x509.CertificateWithMetadata, 0, len(pkcs7Object.Certificates))
-
-	for _, cert := range pkcs7Object.Certificates {
-		certWithMetadata, err := x509.NewX509CertificateWithMetadata(cert, path)
-		if err != nil {
-			return make([]*x509.CertificateWithMetadata, 0), err
-		}
-		certsWithMetadata = append(certsWithMetadata, certWithMetadata)
-	}
-
-	return certsWithMetadata, nil
 }
 
 // Set x509negativeserial=1 in the GODEBUG environment variable.

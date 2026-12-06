@@ -35,6 +35,7 @@ import (
 	x509lib "github.com/cbomkit/cbomkit-theia/scanner/x509"
 	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
+	"github.com/smallstep/pkcs7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -431,6 +432,88 @@ func TestIssue256_PEMBundleKeepsReadableCertificates(t *testing.T) {
 			reportedErr, ok := warnings[0].Data[log.ErrorKey].(error)
 			require.True(t, ok)
 			assert.EqualError(t, reportedErr, parseErr.Error())
+		})
+	}
+}
+
+func TestIssue256_PKCS7BundleKeepsReadableCertificates(t *testing.T) {
+	// Put two readable certificates on opposite sides of a rejected certificate.
+	first := readCertificateDER(t, "../../../testdata/slhdsa_certificate/dir/slhdsa_sha2_128s.pem")
+	last := readCertificateDER(t, "../../../testdata/mldsa_certificate/dir/mldsa44.pem")
+	rejected := []byte{0x30, 0x00}
+	_, parseErr := x509.ParseCertificate(rejected)
+	require.Error(t, parseErr)
+	makeBundle := func(entries ...[]byte) []byte {
+		t.Helper()
+		bundle, err := pkcs7.DegenerateCertificate(bytes.Join(entries, nil))
+		require.NoError(t, err)
+		return bundle
+	}
+	mixed := makeBundle(first, rejected, last)
+	valid := makeBundle(first, last)
+	brokenEntry := makeBundle(first, []byte{0x30, 0x01})
+
+	// Capture diagnostics from the certificate plugin and restore process settings after the test.
+	t.Setenv("GODEBUG", os.Getenv("GODEBUG"))
+	logger := log.StandardLogger()
+	previousHooks := logger.ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { logger.ReplaceHooks(previousHooks) })
+	hook := test.NewGlobal()
+
+	// Exercise mixed and clean bundles through both encodings, plus unreadable DER framing.
+	for _, testCase := range []struct {
+		name             string
+		data             []byte
+		wantCertificates int
+		wantWarning      string
+	}{
+		{"mixed-der", mixed, 2, "Skipping PKCS#7 certificate"},
+		{"mixed-pem", pem.EncodeToMemory(&pem.Block{Type: "PKCS7", Bytes: mixed}), 2, "Skipping PKCS#7 certificate"},
+		{"valid-der", valid, 2, ""},
+		{"valid-pem", pem.EncodeToMemory(&pem.Block{Type: "PKCS7", Bytes: valid}), 2, ""},
+		{"truncated-container", valid[:len(valid)-1], 0, "Skipping certificate file"},
+		{"truncated-entry", brokenEntry, 0, "Skipping certificate file"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			// Scan this bundle in isolation.
+			dir := t.TempDir()
+			path := testCase.name + ".p7b"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, path), testCase.data, 0o600))
+			hook.Reset()
+			bom := cdx.NewBOM()
+			require.NoError(t, (&Plugin{}).UpdateBOM(filesystem.NewPlainFilesystem(dir), bom))
+
+			// Check how many certificates survived and where the BOM says they were found.
+			var certificateCount int
+			if bom.Components != nil {
+				for _, component := range *bom.Components {
+					if component.CryptoProperties.AssetType == cdx.CryptoAssetTypeCertificate {
+						certificateCount++
+						assert.Equal(t, path, (*component.Evidence.Occurrences)[0].Location)
+					}
+				}
+			}
+			assert.Equal(t, testCase.wantCertificates, certificateCount)
+
+			// Check the diagnostic for a rejected certificate or unreadable container.
+			var warnings []*log.Entry
+			for _, entry := range hook.AllEntries() {
+				if entry.Level == log.WarnLevel {
+					warnings = append(warnings, entry)
+				}
+			}
+			if testCase.wantWarning == "" {
+				assert.Empty(t, warnings)
+				return
+			}
+			require.Len(t, warnings, 1)
+			assert.Equal(t, testCase.wantWarning, warnings[0].Message)
+			assert.Equal(t, path, warnings[0].Data["path"])
+			reportedErr, ok := warnings[0].Data[log.ErrorKey].(error)
+			require.True(t, ok)
+			if testCase.wantCertificates > 0 {
+				assert.EqualError(t, reportedErr, parseErr.Error())
+			}
 		})
 	}
 }
