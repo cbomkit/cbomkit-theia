@@ -35,6 +35,8 @@ import (
 	cdx "github.com/CycloneDX/cyclonedx-go"
 )
 
+const ed25519OID = "1.3.101.112"
+
 // CertificateWithMetadata An X.509 certificate with additional metadata that is not part of the x509.Certificate struct
 type CertificateWithMetadata struct {
 	*x509.Certificate
@@ -501,6 +503,11 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getRawSignatureAlgor
 	if _, err := asn1.Unmarshal(x509CertificateWithMetadata.Raw, &cert); err != nil {
 		return "", pqcAlgorithm{}, false, err
 	}
+
+	// Go reports Ed25519 signatures with parameters as unknown.
+	if cert.SignatureAlgorithm.Algorithm.String() == ed25519OID && len(cert.SignatureAlgorithm.Parameters.FullBytes) != 0 {
+		return "", pqcAlgorithm{}, false, goerrors.New("Ed25519 algorithm identifier has parameters, expected none")
+	}
 	return lookupPQCAlgorithm(cert.SignatureAlgorithm)
 }
 
@@ -630,7 +637,7 @@ func getEd25519AlgorithmComponent(path string) cdx.Component {
 	comp := getGenericSignatureAlgorithmComponent(path)
 	comp.Name = "Ed25519"
 	comp.CryptoProperties.AlgorithmProperties.Curve = "Ed25519" // https://datatracker.ietf.org/doc/html/rfc8032
-	comp.CryptoProperties.OID = "1.3.101.112"
+	comp.CryptoProperties.OID = ed25519OID
 	return comp
 }
 

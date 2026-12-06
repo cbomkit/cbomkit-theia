@@ -22,14 +22,19 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/pem"
-	cdx "github.com/CycloneDX/cyclonedx-go"
-	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
-	scannererrors "github.com/cbomkit/cbomkit-theia/scanner/errors"
-	x509lib "github.com/cbomkit/cbomkit-theia/scanner/x509"
-	"github.com/stretchr/testify/assert"
 	"os"
 	"path/filepath"
 	"testing"
+
+	cdx "github.com/CycloneDX/cyclonedx-go"
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
+	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
+	scannererrors "github.com/cbomkit/cbomkit-theia/scanner/errors"
+	x509lib "github.com/cbomkit/cbomkit-theia/scanner/x509"
+	log "github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIssue140_CombinedPEMFile(t *testing.T) {
@@ -296,6 +301,70 @@ func readCertificateDER(t *testing.T, path string) []byte {
 		t.Fatal("no PEM block in " + path)
 	}
 	return block.Bytes
+}
+
+func TestMalformedEd25519SignatureParameters(t *testing.T) {
+	// Use an Ed25519 signature identifier with the forbidden NULL parameters.
+	der := readCertificateDER(t, "../../../testdata/slhdsa_certificate/dir/slhdsa_sha2_128s.pem")
+	der = changeCertificate(t, der, func(signatureAlgorithm *pkix.AlgorithmIdentifier, _ *testPublicKeyInfo) {
+		signatureAlgorithm.Algorithm = asn1.ObjectIdentifier{1, 3, 101, 112}
+		signatureAlgorithm.Parameters = asn1.NullRawValue
+	})
+
+	// Go reports the signature as unknown, but the scanner should reject this recognized OID.
+	certs, err := parseX509CertFromPath(der, "ed25519.der")
+	require.NoError(t, err)
+	require.Len(t, certs, 1)
+	assert.Equal(t, x509.UnknownSignatureAlgorithm, certs[0].SignatureAlgorithm)
+
+	components, _, err := x509lib.GenerateCdxComponents(certs[0])
+	assert.Nil(t, components)
+	assert.ErrorIs(t, err, scannererrors.ErrX509UnknownAlgorithm)
+	assert.ErrorContains(t, err, "Ed25519 algorithm identifier has parameters, expected none")
+}
+
+func TestCertificateParseFailureWarnsAndContinues(t *testing.T) {
+	// Put a file that fails parsing before a valid certificate in the scan directory.
+	const invalidPath, validPath = "a-invalid.der", "b-valid.der"
+	dir := t.TempDir()
+	invalidDER := []byte{0x30, 0x00}
+	_, parseErr := x509.ParseCertificates(invalidDER)
+	require.Error(t, parseErr)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, invalidPath), invalidDER, 0o600))
+	validDER := readCertificateDER(t, "../../../testdata/slhdsa_certificate/dir/slhdsa_sha2_128s.pem")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, validPath), validDER, 0o600))
+
+	// Capture the scan's diagnostic and restore the process settings after the test.
+	t.Setenv("GODEBUG", os.Getenv("GODEBUG"))
+	logger := log.StandardLogger()
+	previousHooks := logger.ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { logger.ReplaceHooks(previousHooks) })
+	hook := test.NewGlobal()
+
+	// The parser warning should identify the rejected file and explain why it was skipped.
+	bom := cdx.NewBOM()
+	require.NoError(t, (&Plugin{}).UpdateBOM(filesystem.NewPlainFilesystem(dir), bom))
+	var warnings []*log.Entry
+	for _, entry := range hook.AllEntries() {
+		if entry.Level == log.WarnLevel {
+			warnings = append(warnings, entry)
+		}
+	}
+	require.Len(t, warnings, 1)
+	assert.Equal(t, invalidPath, warnings[0].Data["path"])
+	reportedErr, ok := warnings[0].Data[log.ErrorKey].(error)
+	require.True(t, ok)
+	assert.EqualError(t, reportedErr, parseErr.Error())
+
+	// The valid certificate in the next file should still be inventoried.
+	require.NotNil(t, bom.Components)
+	var certificateLocations []string
+	for _, component := range *bom.Components {
+		if component.CryptoProperties.AssetType == cdx.CryptoAssetTypeCertificate {
+			certificateLocations = append(certificateLocations, (*component.Evidence.Occurrences)[0].Location)
+		}
+	}
+	assert.Equal(t, []string{validPath}, certificateLocations)
 }
 
 func TestIssue227_MalformedMLDSACertificates(t *testing.T) {
