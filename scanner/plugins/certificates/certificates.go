@@ -30,7 +30,6 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
-	scannererrors "github.com/cbomkit/cbomkit-theia/scanner/errors"
 	pemlib "github.com/cbomkit/cbomkit-theia/scanner/pem"
 	"github.com/cbomkit/cbomkit-theia/scanner/plugins"
 
@@ -60,7 +59,7 @@ func NewCertificatePlugin() (plugins.Plugin, error) {
 }
 
 // UpdateBOM Add the found certificates to the slice of components
-func (certificatesPlugin *Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
+func (*Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 	var certificates []*x509.CertificateWithMetadata
 
 	// Set GODEBUG to allow negative serial numbers (see https://github.com/golang/go/commit/db13584baedce4909915cb4631555f6dbd7b8c38)
@@ -70,7 +69,7 @@ func (certificatesPlugin *Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.B
 	}
 
 	err = fs.WalkDir(
-		func(path string) (err error) {
+		func(path string) error {
 			// Skip large files
 			maxFileSize := viper.GetInt64("keys.max_file_size")
 			if maxFileSize <= 0 {
@@ -94,23 +93,23 @@ func (certificatesPlugin *Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.B
 				return nil
 			}
 
+			// Parse certificate files and look for certificate blocks in other files.
+			var certs []*x509.CertificateWithMetadata
 			switch filepath.Ext(path) {
 			case ".p7a", ".p7b", ".p7c", ".p7r", ".p7s", ".spc":
-				certs, err := parsePKCS7FromPath(raw, path)
-				if err != nil {
-					return scannererrors.GetParsingFailedAlthoughCheckedError(err, certificatesPlugin.GetName())
-				}
-				certificates = append(certificates, certs...)
+				certs, err = parsePKCS7FromPath(raw, path)
 			case ".pem", ".cer", ".cert", ".der", ".ca-bundle", ".crt":
-				certs, err := parseX509CertFromPath(raw, path)
-				if err != nil {
-					return scannererrors.GetParsingFailedAlthoughCheckedError(err, certificatesPlugin.GetName())
-				}
-				certificates = append(certificates, certs...)
+				certs, err = parseX509CertFromPath(raw, path)
 			default:
-				certs := parsePEMCertificatesFromPath(raw, path)
-				certificates = append(certificates, certs...)
+				certs = parsePEMCertificatesFromPath(raw, path)
 			}
+
+			// Report parser failures here so directory and image scans log the same diagnostic.
+			if err != nil {
+				log.WithField("path", path).WithError(err).Warn("Skipping certificate file")
+				return nil
+			}
+			certificates = append(certificates, certs...)
 			return nil
 		})
 
@@ -129,7 +128,9 @@ func (certificatesPlugin *Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.B
 	for _, cert := range certificates {
 		components, dependencyMap, err := x509.GenerateCdxComponents(cert)
 		if err != nil {
-			log.WithError(err).Error("Error while adding certificate data to bom")
+			// A certificate we cannot describe is skipped, not a scan failure, so log where it was found
+			// and why it was skipped instead of failing the scan
+			log.WithField("path", cert.Path()).WithError(err).Warn("Skipping certificate")
 			continue
 		}
 		cyclonedx.AddComponents(bom, *components)
@@ -156,7 +157,7 @@ func parsePEMCertificatesFromPath(raw []byte, path string) []*x509.CertificateWi
 	for block := range blocks {
 		moreCerts, err := x509.ParseCertificatesToX509CertificateWithMetadata(block.Bytes, path)
 		if err != nil {
-			log.WithField("path", path).WithError(err).Debug("Could not parse PEM certificate block")
+			log.WithField("path", path).WithError(err).Warn("Skipping PEM certificate block")
 			continue
 		}
 		certs = append(certs, moreCerts...)
