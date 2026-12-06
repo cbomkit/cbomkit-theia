@@ -139,21 +139,20 @@ func (*Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 	return nil
 }
 
-// parsePEMCertificatesFromPath attempts to parse PEM-encoded certificates from raw bytes.
-// Unlike parseX509CertFromPath, this does not attempt DER parsing and does not return errors
-// for files that do not contain certificates, making it safe to use on files with unknown extensions.
+// parsePEMCertificatesFromPath returns nil when no PEM certificate blocks were found.
+// If blocks were found but none could be parsed, it returns an empty slice.
 func parsePEMCertificatesFromPath(raw []byte, path string) []*x509.CertificateWithMetadata {
+	// Select certificate blocks even when the file also contains other PEM data.
 	blocks := pemlib.ParsePEMToBlocksWithTypeFilter(raw, pemlib.Filter{
 		FilterType: pemlib.TypeAllowlist,
 		List:       []pemlib.BlockType{pemlib.BlockTypeCertificate},
 	})
-
 	if len(blocks) == 0 {
 		return nil
 	}
 
+	// Keep certificates from each readable block and warn about rejected blocks.
 	certs := make([]*x509.CertificateWithMetadata, 0, len(blocks))
-
 	for block := range blocks {
 		moreCerts, err := x509.ParseCertificatesToX509CertificateWithMetadata(block.Bytes, path)
 		if err != nil {
@@ -166,28 +165,14 @@ func parsePEMCertificatesFromPath(raw []byte, path string) []*x509.CertificateWi
 	return certs
 }
 
-// Parse an X.509 certificate from the given path (in base64 PEM or binary DER)
+// parseX509CertFromPath reads certificates in PEM or binary DER format.
 func parseX509CertFromPath(raw []byte, path string) ([]*x509.CertificateWithMetadata, error) {
-	blocks := pemlib.ParsePEMToBlocksWithTypeFilter(raw, pemlib.Filter{
-		FilterType: pemlib.TypeAllowlist,
-		List:       []pemlib.BlockType{pemlib.BlockTypeCertificate},
-	})
-
-	if len(blocks) == 0 {
-		return x509.ParseCertificatesToX509CertificateWithMetadata(raw, path)
+	// Try binary DER only when the file has no PEM certificate blocks.
+	if certs := parsePEMCertificatesFromPath(raw, path); certs != nil {
+		return certs, nil
 	}
 
-	certs := make([]*x509.CertificateWithMetadata, 0, len(blocks))
-
-	for block := range blocks {
-		moreCerts, err := x509.ParseCertificatesToX509CertificateWithMetadata(block.Bytes, path)
-		if err != nil {
-			return moreCerts, err
-		}
-		certs = append(certs, moreCerts...)
-	}
-
-	return certs, nil
+	return x509.ParseCertificatesToX509CertificateWithMetadata(raw, path)
 }
 
 // Parse X.509 certificates from a PKCS7 file (PEM or raw DER format)

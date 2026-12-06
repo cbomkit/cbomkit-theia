@@ -17,6 +17,7 @@
 package certificates
 
 import (
+	"bytes"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -366,6 +367,72 @@ func TestCertificateParseFailureWarnsAndContinues(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{validPath}, certificateLocations)
+}
+
+func TestIssue256_PEMBundleKeepsReadableCertificates(t *testing.T) {
+	// Build PEM blocks that decode successfully but differ in whether X.509 accepts them.
+	validDER := readCertificateDER(t, "../../../testdata/slhdsa_certificate/dir/slhdsa_sha2_128s.pem")
+	invalidDER := []byte{0x30, 0x00}
+	_, parseErr := x509.ParseCertificates(invalidDER)
+	require.Error(t, parseErr)
+	validPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: validDER})
+	invalidPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: invalidDER})
+
+	// Capture warnings while preserving the logger and environment for other tests.
+	t.Setenv("GODEBUG", os.Getenv("GODEBUG"))
+	logger := log.StandardLogger()
+	previousHooks := logger.ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { logger.ReplaceHooks(previousHooks) })
+	hook := test.NewGlobal()
+
+	// Cover both block orders, an unrecognized extension, and a file with no usable certificate.
+	for _, testCase := range []struct {
+		path            string
+		blocks          [][]byte
+		wantCertificate bool
+	}{
+		{"invalid-first.pem", [][]byte{invalidPEM, validPEM}, true},
+		{"invalid-last.crt", [][]byte{validPEM, invalidPEM}, true},
+		{"invalid-first.txt", [][]byte{invalidPEM, validPEM}, true},
+		{"invalid-only.pem", [][]byte{invalidPEM}, false},
+	} {
+		t.Run(testCase.path, func(t *testing.T) {
+			// Scan the bundle on its own so the BOM can only contain certificates from this file.
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, testCase.path), bytes.Join(testCase.blocks, nil), 0o600))
+			hook.Reset()
+			bom := cdx.NewBOM()
+			require.NoError(t, (&Plugin{}).UpdateBOM(filesystem.NewPlainFilesystem(dir), bom))
+
+			// Check that the surviving certificate is attributed to the bundle.
+			var certificateLocations, wantLocations []string
+			if bom.Components != nil {
+				for _, component := range *bom.Components {
+					if component.CryptoProperties.AssetType == cdx.CryptoAssetTypeCertificate {
+						certificateLocations = append(certificateLocations, (*component.Evidence.Occurrences)[0].Location)
+					}
+				}
+			}
+			if testCase.wantCertificate {
+				wantLocations = []string{testCase.path}
+			}
+			assert.Equal(t, wantLocations, certificateLocations)
+
+			// Expect one block-level warning even when every block was rejected.
+			var warnings []*log.Entry
+			for _, entry := range hook.AllEntries() {
+				if entry.Level == log.WarnLevel {
+					warnings = append(warnings, entry)
+				}
+			}
+			require.Len(t, warnings, 1)
+			assert.Equal(t, "Skipping PEM certificate block", warnings[0].Message)
+			assert.Equal(t, testCase.path, warnings[0].Data["path"])
+			reportedErr, ok := warnings[0].Data[log.ErrorKey].(error)
+			require.True(t, ok)
+			assert.EqualError(t, reportedErr, parseErr.Error())
+		})
+	}
 }
 
 func TestIssue227_MalformedMLDSACertificates(t *testing.T) {
