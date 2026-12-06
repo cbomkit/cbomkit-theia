@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/cbomkit/cbomkit-theia/scanner"
+	log "github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,18 +33,21 @@ import (
 // Returns the config directory path.
 func setupTest(t *testing.T) string {
 	t.Helper()
+
+	// Reset Viper and the flag values before each config test.
 	viper.Reset()
-	// Reset the activatedPlugins package variable
 	activatedPlugins = scanner.GetAllPluginNames()
-	// Reset the cobra flag's Changed state
-	flag := rootCmd.PersistentFlags().Lookup("plugins")
-	flag.Changed = false
-	// Reset the ignore flag's value
+	rootCmd.PersistentFlags().Lookup("plugins").Changed = false
 	ignorePatterns = []string{}
-	// Reset the log level flag
 	logLevel = "info"
 	rootCmd.PersistentFlags().Lookup("log-level").Changed = false
 	cfgFile = ""
+
+	// Isolate runtime settings from the environment and other tests.
+	t.Setenv("THEIA_PLUGINS", "")
+	t.Setenv("THEIA_LOG_LEVEL", "")
+	previousLogLevel := log.GetLevel()
+	t.Cleanup(func() { log.SetLevel(previousLogLevel) })
 	return t.TempDir()
 }
 
@@ -58,44 +62,12 @@ func writeConfigFile(t *testing.T, dir string, plugins []string) {
 	assert.NoError(t, err)
 }
 
-// runInitConfigWithDir runs the plugin validation logic from initConfig using the given config directory.
+// runInitConfigWithDir loads the test fixture through the CLI's config initializer.
 func runInitConfigWithDir(t *testing.T, configDir string) {
 	t.Helper()
-	allPlugins := scanner.GetAllPluginNames()
-
-	viper.SetConfigName(configName)
-	viper.SetConfigType(configType)
-	viper.AddConfigPath(configDir)
-	viper.SetDefault("plugins", allPlugins)
-
-	err := viper.BindPFlag("plugins", rootCmd.PersistentFlags().Lookup("plugins"))
-	assert.NoError(t, err)
-
-	if err := viper.ReadInConfig(); err != nil {
-		t.Fatalf("failed to read config: %v", err)
-	}
-
-	// Replicate the plugin validation logic from initConfig
-	if !rootCmd.PersistentFlags().Lookup("plugins").Changed {
-		configPlugins := viper.GetStringSlice("plugins")
-		allPluginSet := make(map[string]bool, len(allPlugins))
-		for _, p := range allPlugins {
-			allPluginSet[p] = true
-		}
-
-		var validPlugins []string
-		for _, p := range configPlugins {
-			if allPluginSet[p] {
-				validPlugins = append(validPlugins, p)
-			}
-		}
-
-		if len(validPlugins) != len(configPlugins) {
-			viper.Set("plugins", validPlugins)
-			err := viper.WriteConfig()
-			assert.NoError(t, err)
-		}
-	}
+	cfgFile = filepath.Join(configDir, "config.yaml")
+	require.NoError(t, bindPersistentFlags())
+	initConfig()
 }
 
 func TestPluginFlag_FiltersSinglePlugin(t *testing.T) {
@@ -222,37 +194,93 @@ func TestConfigFile_AllPlugins_NoModification(t *testing.T) {
 	assert.Equal(t, expected, got)
 }
 
-// TestConfigFile_NewConfigDoesNotSaveFlags checks that the default config file
-// created on the first run does not persist --plugins values.
 func TestConfigFile_NewConfigDoesNotSaveFlags(t *testing.T) {
-	home := setupTest(t)
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)             // For Windows
-	require.NoError(t, bindPersistentFlags()) // Bind --plugins and --log-level flags to viper
-	activatedPlugins = []string{"certificates"}
-	rootCmd.PersistentFlags().Lookup("plugins").Changed = true
+	for _, test := range []struct {
+		name           string
+		explicitConfig bool
+	}{
+		{name: "default path"},
+		{name: "extensionless path", explicitConfig: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Isolate the first run and choose the config destination.
+			home := setupTest(t)
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			configDir := filepath.Join(home, ".cbomkit-theia")
+			path := filepath.Join(configDir, "config.yaml")
+			if test.explicitConfig {
+				path = filepath.Join(home, "custom-config")
+				cfgFile = path
+			}
 
-	initConfig()
+			// Apply flag overrides through the config initializer.
+			require.NoError(t, bindPersistentFlags())
+			activatedPlugins = []string{"certificates"}
+			rootCmd.PersistentFlags().Lookup("plugins").Changed = true
+			logLevel = "debug"
+			rootCmd.PersistentFlags().Lookup("log-level").Changed = true
+			initConfig()
 
-	content, err := os.ReadFile(filepath.Join(home, ".cbomkit-theia", "config.yaml"))
-	require.NoError(t, err)
-	for _, p := range scanner.GetAllPluginNames() {
-		assert.Contains(t, string(content), "- "+p)
+			// Compare the current scan's settings with the generated file.
+			assert.Equal(t, []string{"certificates"}, viper.GetStringSlice("plugins"))
+			assert.Equal(t, log.DebugLevel, log.GetLevel())
+
+			fileConfig := viper.New()
+			fileConfig.SetConfigType(configType)
+			fileConfig.SetConfigFile(path)
+			require.NoError(t, fileConfig.ReadInConfig())
+			assert.ElementsMatch(t, scanner.GetAllPluginNames(), fileConfig.GetStringSlice("plugins"))
+			assert.Equal(t, "info", fileConfig.GetString("log_level"))
+			if test.explicitConfig {
+				assert.NoDirExists(t, configDir)
+			}
+		})
 	}
 }
 
-// TestConfigFile_StalePluginCleanupDoesNotSaveFlags checks that when initConfig
-// rewrites an existing config file to remove unknown plugin names, it keeps
-// the file's own values and does not save the values of flags.
 func TestConfigFile_StalePluginCleanupDoesNotSaveFlags(t *testing.T) {
-	resolveWithWiring(t, "plugins:\n  - certificates\n  - nonexistent_plugin\nlog_level: warn\n", "--log-level", "debug")
+	// Load a config with a stale plugin and override logging for this run.
+	configDir := setupTest(t)
+	path := filepath.Join(configDir, "config.yaml")
+	content := "plugins: [certificates, nonexistent_plugin]\nlog_level: warn\nignore: [build/]\n"
+	require.NoError(t, os.WriteFile(path, []byte(content), 0644))
+	logLevel = "debug"
+	rootCmd.PersistentFlags().Lookup("log-level").Changed = true
+	runInitConfigWithDir(t, configDir)
 
-	home, err := os.UserHomeDir()
+	// Check that the cleanup changes only the stored plugin list.
+	assert.Equal(t, []string{"certificates"}, viper.GetStringSlice("plugins"))
+	assert.Equal(t, log.DebugLevel, log.GetLevel())
+
+	fileConfig := viper.New()
+	fileConfig.SetConfigFile(path)
+	require.NoError(t, fileConfig.ReadInConfig())
+	assert.Equal(t, []string{"certificates"}, fileConfig.GetStringSlice("plugins"))
+	assert.Equal(t, "warn", fileConfig.GetString("log_level"))
+	assert.Equal(t, []string{"build/"}, fileConfig.GetStringSlice("ignore"))
+}
+
+func TestConfigFile_MalformedConfigPreservesFiles(t *testing.T) {
+	// Set up a malformed file that Viper discovers before config.yaml.
+	home := setupTest(t)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	configDir := filepath.Join(home, ".cbomkit-theia")
+	require.NoError(t, os.Mkdir(configDir, 0755))
+	invalidPath := filepath.Join(configDir, "config.json")
+	validPath := filepath.Join(configDir, "config.yaml")
+	invalidConfig := "plugins: [\n"
+	validConfig := "log_level: warn\n"
+	require.NoError(t, os.WriteFile(invalidPath, []byte(invalidConfig), 0644))
+	require.NoError(t, os.WriteFile(validPath, []byte(validConfig), 0644))
+
+	// A parse failure should leave both files intact.
+	initConfig()
+	content, err := os.ReadFile(invalidPath)
 	require.NoError(t, err)
-	content, err := os.ReadFile(filepath.Join(home, "config.yaml"))
+	assert.Equal(t, invalidConfig, string(content))
+	content, err = os.ReadFile(validPath)
 	require.NoError(t, err)
-	// Nonexistent plugin gets removed.
-	assert.NotContains(t, string(content), "nonexistent_plugin")
-	// The file's own log level is kept, not replaced by "--log-level debug".
-	assert.Contains(t, string(content), "log_level: warn")
+	assert.Equal(t, validConfig, string(content))
 }

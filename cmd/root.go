@@ -17,8 +17,11 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/cbomkit/cbomkit-theia/scanner"
@@ -150,21 +153,25 @@ func bindPersistentFlags() error {
 const configName = "config"
 const configType = "yaml"
 
-// initConfig reads in config file and ENV variables if set.
+// initConfig loads the stored configuration and applies runtime settings.
 func initConfig() {
-	home, err := os.UserHomeDir()
-	configPath := home + "/.cbomkit-theia"
-
-	viper.SetConfigName(configName)
+	// Use the explicit file or look for the managed config in the home directory.
+	var configDir string
 	viper.SetConfigType(configType)
-	viper.AddConfigPath(configPath)
-
 	if cfgFile != "" {
-		// Use a config file from the flag.
 		viper.SetConfigFile(cfgFile)
+	} else {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			log.WithError(err).Error("Could not locate the configuration directory")
+			return
+		}
+		configDir = filepath.Join(home, ".cbomkit-theia")
+		viper.SetConfigName(configName)
+		viper.AddConfigPath(configDir)
 	}
 
-	// Always ensure all plugins are set as default values
+	// Share the built-in defaults between runtime lookup and first-run creation.
 	allPlugins := scanner.GetAllPluginNames()
 	defaults := map[string]any{
 		"docker_host": "unix:///var/run/docker.sock",
@@ -176,78 +183,78 @@ func initConfig() {
 		viper.SetDefault(key, value)
 	}
 
-	// Find and read the config file
-	if err := viper.ReadInConfig(); err != nil { // Handle errors reading the config file
-		createConfFolder(configPath)
-
-		path := configPath + "/" + configName + "." + configType
-		if _, err := os.Create(path); err != nil { // perm 0666
-			log.WithField("path", path).WithError(err).Error("could not create config file")
-			return
-		}
-
-		// Write only the defaults.
-		target := path
-		if cfgFile != "" {
-			target = cfgFile
-		}
-		defaultConfig := viper.New()
-		for key, value := range defaults {
-			defaultConfig.Set(key, value)
-		}
-		err = defaultConfig.WriteConfigAs(target)
-		if err != nil {
-			log.Error("Error in creating default configuration: ", err)
-			return
-		}
-	} else {
-		// Config file exists - remove any stale plugin names that no longer exist.
-		// Only validate config when the user hasn't overridden via CLI flag.
-		if !rootCmd.PersistentFlags().Lookup("plugins").Changed {
-			configPlugins := viper.GetStringSlice("plugins")
-			allPluginSet := make(map[string]bool, len(allPlugins))
-			for _, p := range allPlugins {
-				allPluginSet[p] = true
-			}
-
-			var validPlugins []string
-			for _, p := range configPlugins {
-				if allPluginSet[p] {
-					validPlugins = append(validPlugins, p)
-				}
-			}
-
-			// Only update config if there are invalid/stale plugin names
-			if len(validPlugins) != len(configPlugins) {
-				viper.Set("plugins", validPlugins)
-				// Rewrite only the config file's values, not bound flags.
-				fileConfig := viper.New()
-				fileConfig.SetConfigFile(viper.ConfigFileUsed())
-				fileConfig.SetConfigType(configType)
-				err = fileConfig.ReadInConfig()
-				if err == nil {
-					fileConfig.Set("plugins", validPlugins)
-					err = fileConfig.WriteConfig()
-				}
-				if err != nil {
-					log.Error("Error updating plugins in configuration: ", err)
-				}
+	// Create a missing config or clean up plugins from an existing file.
+	var configNotFound viper.ConfigFileNotFoundError
+	switch err := viper.ReadInConfig(); {
+	case err == nil:
+		if !rootCmd.PersistentFlags().Changed("plugins") {
+			if err := pruneStalePlugins(allPlugins); err != nil {
+				log.WithError(err).Error("Could not save the updated plugin list")
 			}
 		}
+	case errors.As(err, &configNotFound), errors.Is(err, os.ErrNotExist):
+		if err := writeDefaultConfig(configDir, defaults); err != nil {
+			log.WithError(err).Error("Could not write the default configuration")
+		}
+	default:
+		log.WithError(err).Error("Could not read the configuration file")
 	}
-	// docker configuration
-	err = viper.BindPFlag("docker_host", imageCommand.PersistentFlags().Lookup("docker_host"))
-	if err != nil {
-		log.Error("Error in configuring cbomkit-theia: ", err)
+
+	// Apply the runtime overrides after handling the stored configuration.
+	if err := viper.BindPFlag("docker_host", imageCommand.PersistentFlags().Lookup("docker_host")); err != nil {
+		log.WithError(err).Error("Could not bind the Docker host flag")
 		return
 	}
-	// Set environment variable prefix and read in environment variables that match
 	viper.SetEnvPrefix("THEIA")
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	viper.AutomaticEnv()
-
-	// Set log level from config/flag/env
 	SetLogLevel(viper.GetString("log_level"))
+}
+
+func writeDefaultConfig(configDir string, defaults map[string]any) error {
+	// Resolve the target and create the directory for the managed config.
+	target := cfgFile
+	if target == "" {
+		if err := os.MkdirAll(configDir, 0755); err != nil {
+			return err
+		}
+		target = filepath.Join(configDir, configName+"."+configType)
+	}
+
+	// Write defaults through a Viper instance without runtime bindings.
+	fileConfig := viper.New()
+	fileConfig.SetConfigType(configType)
+	for key, value := range defaults {
+		fileConfig.Set(key, value)
+	}
+	return fileConfig.SafeWriteConfigAs(target)
+}
+
+func pruneStalePlugins(allPlugins []string) error {
+	// Keep recognized plugin names in configuration order.
+	configuredPlugins := viper.GetStringSlice("plugins")
+	var validPlugins []string
+	for _, plugin := range configuredPlugins {
+		if slices.Contains(allPlugins, plugin) {
+			validPlugins = append(validPlugins, plugin)
+		}
+	}
+	if len(validPlugins) == len(configuredPlugins) {
+		return nil
+	}
+
+	// Use the cleaned list for the current scan even if saving fails.
+	viper.Set("plugins", validPlugins)
+
+	// Load the stored settings into a file-only Viper instance to update plugins.
+	fileConfig := viper.New()
+	fileConfig.SetConfigType(configType)
+	fileConfig.SetConfigFile(viper.ConfigFileUsed())
+	if err := fileConfig.ReadInConfig(); err != nil {
+		return err
+	}
+	fileConfig.Set("plugins", validPlugins)
+	return fileConfig.WriteConfig()
 }
 
 // SetLogLevel sets the logrus log level based on the provided string
@@ -271,15 +278,4 @@ func getPluginExplanations() string {
 		out += fmt.Sprintf("> \"%v\": %v\n%v\n\n", name, p.GetName(), p.GetExplanation())
 	}
 	return out
-}
-
-func createConfFolder(location string) {
-	if _, err := os.Stat(location); os.IsNotExist(err) {
-		err := os.Mkdir(location, 0755)
-		if err != nil {
-			err = fmt.Errorf("could not create application folder '%s', %s", location, err)
-			fmt.Println(err)
-			return
-		}
-	}
 }
