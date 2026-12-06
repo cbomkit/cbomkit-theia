@@ -23,6 +23,8 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/pem"
+	"os"
+	"path/filepath"
 	"testing"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
@@ -563,79 +565,34 @@ func TestGenerateCdxComponentsUnencryptedMalformedPKCS8KeyStillErrors(t *testing
 }
 
 // Post-quantum keys that crypto/x509 cannot parse yet must still be named in the CBOM,
-// not dropped or recorded as an unnamed secret.
+// not dropped or recorded as an unnamed secret. The keys are the examples from RFC 9881 (ML-DSA),
+// RFC 9935 (ML-KEM) and RFC 9909 (SLH-DSA).
 func TestGenerateCdxComponentsPostQuantumKeys(t *testing.T) {
-	mlkem768 := asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 2}
-	mldsa65 := asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}
-	slhdsa := asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 20}
-
-	publicKey := func(t *testing.T, oid asn1.ObjectIdentifier, size int) []byte {
-		der, err := asn1.Marshal(struct {
-			Algorithm pkix.AlgorithmIdentifier
-			PublicKey asn1.BitString
-		}{
-			Algorithm: pkix.AlgorithmIdentifier{Algorithm: oid},
-			PublicKey: asn1.BitString{Bytes: make([]byte, size), BitLength: size * 8},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return der
-	}
-	privateKey := func(t *testing.T, oid asn1.ObjectIdentifier) []byte {
-		der, err := asn1.Marshal(struct {
-			Version    int
-			Algorithm  pkix.AlgorithmIdentifier
-			PrivateKey []byte
-		}{
-			Algorithm:  pkix.AlgorithmIdentifier{Algorithm: oid},
-			PrivateKey: make([]byte, 64),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return der
-	}
-
 	tests := []struct {
-		name     string
-		block    *pem.Block
+		file     string
 		wantName string
 		wantOID  string
 		wantType cdx.RelatedCryptoMaterialType
 	}{
-		{
-			name:     "ML-KEM-768 public key",
-			block:    &pem.Block{Type: string(BlockTypePublicKey), Bytes: publicKey(t, mlkem768, 1184)},
-			wantName: "ML-KEM-768",
-			wantOID:  "2.16.840.1.101.3.4.4.2",
-			wantType: cdx.RelatedCryptoMaterialTypePublicKey,
-		},
-		{
-			name:     "ML-DSA-65 public key",
-			block:    &pem.Block{Type: string(BlockTypePublicKey), Bytes: publicKey(t, mldsa65, 1952)},
-			wantName: "ML-DSA-65",
-			wantOID:  "2.16.840.1.101.3.4.3.18",
-			wantType: cdx.RelatedCryptoMaterialTypePublicKey,
-		},
-		{
-			name:     "ML-DSA-65 private key",
-			block:    &pem.Block{Type: string(BlockTypePrivateKey), Bytes: privateKey(t, mldsa65)},
-			wantName: "ML-DSA-65",
-			wantOID:  "2.16.840.1.101.3.4.3.18",
-			wantType: cdx.RelatedCryptoMaterialTypePrivateKey,
-		},
-		{
-			name:     "SLH-DSA-SHA2-128s private key",
-			block:    &pem.Block{Type: string(BlockTypePrivateKey), Bytes: privateKey(t, slhdsa)},
-			wantName: "SLH-DSA-SHA2-128s",
-			wantOID:  "2.16.840.1.101.3.4.3.20",
-			wantType: cdx.RelatedCryptoMaterialTypePrivateKey,
-		},
+		{file: "mlkem768_public.pem", wantName: "ML-KEM-768", wantOID: "2.16.840.1.101.3.4.4.2", wantType: cdx.RelatedCryptoMaterialTypePublicKey},
+		{file: "mlkem768_seed_private.pem", wantName: "ML-KEM-768", wantOID: "2.16.840.1.101.3.4.4.2", wantType: cdx.RelatedCryptoMaterialTypePrivateKey},
+		{file: "mldsa65_public.pem", wantName: "ML-DSA-65", wantOID: "2.16.840.1.101.3.4.3.18", wantType: cdx.RelatedCryptoMaterialTypePublicKey},
+		{file: "mldsa44_both_private.pem", wantName: "ML-DSA-44", wantOID: "2.16.840.1.101.3.4.3.17", wantType: cdx.RelatedCryptoMaterialTypePrivateKey},
+		{file: "slhdsa_sha2_128s_public.pem", wantName: "SLH-DSA-SHA2-128s", wantOID: "2.16.840.1.101.3.4.3.20", wantType: cdx.RelatedCryptoMaterialTypePublicKey},
+		{file: "slhdsa_sha2_128s_private.pem", wantName: "SLH-DSA-SHA2-128s", wantOID: "2.16.840.1.101.3.4.3.20", wantType: cdx.RelatedCryptoMaterialTypePrivateKey},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			components, err := GenerateCdxComponents(tt.block)
+		t.Run(tt.file, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("../../testdata/pqc_key/dir", tt.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			block, _ := pem.Decode(raw)
+			if block == nil {
+				t.Fatalf("no PEM block in %s", tt.file)
+			}
+
+			components, err := GenerateCdxComponents(block)
 			if err != nil {
 				t.Fatalf("expected no error, got: %v", err)
 			}

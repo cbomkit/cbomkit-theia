@@ -20,6 +20,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
+	"encoding/pem"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -124,26 +127,110 @@ func TestGenerateCdxComponentFromPKIXPublicKeyRejectsInvalidKeys(t *testing.T) {
 	}
 }
 
-func TestGenerateCdxComponentFromPKCS8PrivateKey(t *testing.T) {
-	der := marshalPKCS8PrivateKey(t, "2.16.840.1.101.3.4.4.3", asn1.RawValue{}, make([]byte, 64))
-
-	component, err := GenerateCdxComponentFromPKCS8PrivateKey(der)
+// The example keys from RFC 9881 (ML-DSA), RFC 9935 (ML-KEM) and RFC 9909 (SLH-DSA)
+func readPEMFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("../../testdata/pqc_key/dir", name))
 	require.NoError(t, err)
-	assert.Equal(t, "ML-KEM-1024", component.Name)
-	assert.Equal(t, "2.16.840.1.101.3.4.4.3", component.CryptoProperties.OID)
-	props := component.CryptoProperties.RelatedCryptoMaterialProperties
-	assert.Equal(t, cdx.RelatedCryptoMaterialTypePrivateKey, props.Type)
-	assert.Empty(t, props.Value, "the private key value must not be included")
+	block, _ := pem.Decode(raw)
+	require.NotNil(t, block)
+	return block.Bytes
+}
+
+func TestGenerateCdxComponentFromPKIXPublicKeyRFCExamples(t *testing.T) {
+	tests := []struct {
+		file      string
+		component string
+		oid       string
+		size      int
+	}{
+		{file: "mldsa44_public.pem", component: "ML-DSA-44", oid: "2.16.840.1.101.3.4.3.17", size: 1312 * 8},
+		{file: "mldsa65_public.pem", component: "ML-DSA-65", oid: "2.16.840.1.101.3.4.3.18", size: 1952 * 8},
+		{file: "mldsa87_public.pem", component: "ML-DSA-87", oid: "2.16.840.1.101.3.4.3.19", size: 2592 * 8},
+		{file: "mlkem512_public.pem", component: "ML-KEM-512", oid: "2.16.840.1.101.3.4.4.1", size: 800 * 8},
+		{file: "mlkem768_public.pem", component: "ML-KEM-768", oid: "2.16.840.1.101.3.4.4.2", size: 1184 * 8},
+		{file: "mlkem1024_public.pem", component: "ML-KEM-1024", oid: "2.16.840.1.101.3.4.4.3", size: 1568 * 8},
+		{file: "slhdsa_sha2_128s_public.pem", component: "SLH-DSA-SHA2-128s", oid: "2.16.840.1.101.3.4.3.20", size: 32 * 8},
+	}
+	for _, tt := range tests {
+		t.Run(tt.file, func(t *testing.T) {
+			component, err := GenerateCdxComponentFromPKIXPublicKey(readPEMFixture(t, tt.file))
+			require.NoError(t, err)
+			assert.Equal(t, tt.component, component.Name)
+			assert.Equal(t, tt.oid, component.CryptoProperties.OID)
+			require.NotNil(t, component.CryptoProperties.RelatedCryptoMaterialProperties.Size)
+			assert.Equal(t, tt.size, *component.CryptoProperties.RelatedCryptoMaterialProperties.Size)
+		})
+	}
+}
+
+func TestGenerateCdxComponentFromPKCS8PrivateKeyRFCExamples(t *testing.T) {
+	tests := []struct {
+		file      string
+		component string
+		oid       string
+	}{
+		{file: "mldsa44_seed_private.pem", component: "ML-DSA-44", oid: "2.16.840.1.101.3.4.3.17"},
+		{file: "mldsa44_expanded_private.pem", component: "ML-DSA-44", oid: "2.16.840.1.101.3.4.3.17"},
+		{file: "mldsa44_both_private.pem", component: "ML-DSA-44", oid: "2.16.840.1.101.3.4.3.17"},
+		// The expanded key does not match the public key. This can only be found with the algorithm
+		// implementation, so the key is still in the inventory.
+		{file: "mldsa44_inconsistent_private.pem", component: "ML-DSA-44", oid: "2.16.840.1.101.3.4.3.17"},
+		{file: "mlkem768_seed_private.pem", component: "ML-KEM-768", oid: "2.16.840.1.101.3.4.4.2"},
+		{file: "mlkem768_expanded_private.pem", component: "ML-KEM-768", oid: "2.16.840.1.101.3.4.4.2"},
+		{file: "mlkem768_both_private.pem", component: "ML-KEM-768", oid: "2.16.840.1.101.3.4.4.2"},
+		{file: "slhdsa_sha2_128s_private.pem", component: "SLH-DSA-SHA2-128s", oid: "2.16.840.1.101.3.4.3.20"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.file, func(t *testing.T) {
+			component, err := GenerateCdxComponentFromPKCS8PrivateKey(readPEMFixture(t, tt.file))
+			require.NoError(t, err)
+			assert.Equal(t, tt.component, component.Name)
+			assert.Equal(t, tt.oid, component.CryptoProperties.OID)
+			props := component.CryptoProperties.RelatedCryptoMaterialProperties
+			assert.Equal(t, cdx.RelatedCryptoMaterialTypePrivateKey, props.Type)
+			assert.Empty(t, props.Value, "the private key value must not be included")
+		})
+	}
 }
 
 func TestGenerateCdxComponentFromPKCS8PrivateKeyRejectsInvalidKeys(t *testing.T) {
+	mldsa65 := "2.16.840.1.101.3.4.3.18"
+	seed := func(size int) []byte {
+		der, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, Bytes: make([]byte, size)})
+		require.NoError(t, err)
+		return der
+	}
+	expanded := func(size int) []byte {
+		der, err := asn1.Marshal(make([]byte, size))
+		require.NoError(t, err)
+		return der
+	}
+	both := func(seedSize, expandedSize int) []byte {
+		der, err := asn1.Marshal(struct{ Seed, ExpandedKey []byte }{make([]byte, seedSize), make([]byte, expandedSize)})
+		require.NoError(t, err)
+		return der
+	}
+
+	// The synthetic keys with the right sizes are accepted, so the cases below only fail on the change they make.
+	for _, valid := range [][]byte{seed(32), expanded(4032), both(32, 4032)} {
+		_, err := GenerateCdxComponentFromPKCS8PrivateKey(marshalPKCS8PrivateKey(t, mldsa65, asn1.RawValue{}, valid))
+		require.NoError(t, err)
+	}
+
 	tests := []struct {
 		name string
 		der  []byte
 	}{
-		{name: "unknown OID", der: marshalPKCS8PrivateKey(t, "1.2.3.4", asn1.RawValue{}, make([]byte, 32))},
-		{name: "parameters present", der: marshalPKCS8PrivateKey(t, "2.16.840.1.101.3.4.3.18", nullParameters, make([]byte, 32))},
-		{name: "empty private key", der: marshalPKCS8PrivateKey(t, "2.16.840.1.101.3.4.3.18", asn1.RawValue{}, nil)},
+		{name: "unknown OID", der: marshalPKCS8PrivateKey(t, "1.2.3.4", asn1.RawValue{}, seed(32))},
+		{name: "parameters present", der: marshalPKCS8PrivateKey(t, mldsa65, nullParameters, seed(32))},
+		{name: "empty private key", der: marshalPKCS8PrivateKey(t, mldsa65, asn1.RawValue{}, nil)},
+		{name: "raw key without a CHOICE", der: marshalPKCS8PrivateKey(t, mldsa65, asn1.RawValue{}, make([]byte, 32))},
+		{name: "seed of the wrong size", der: marshalPKCS8PrivateKey(t, mldsa65, asn1.RawValue{}, seed(64))},
+		{name: "expanded key of the wrong size", der: marshalPKCS8PrivateKey(t, mldsa65, asn1.RawValue{}, expanded(2560))},
+		{name: "both with a seed of the wrong size", der: marshalPKCS8PrivateKey(t, mldsa65, asn1.RawValue{}, both(31, 4032))},
+		{name: "trailing data after the CHOICE", der: marshalPKCS8PrivateKey(t, mldsa65, asn1.RawValue{}, append(seed(32), 0x00))},
+		{name: "SLH-DSA key of the wrong size", der: marshalPKCS8PrivateKey(t, "2.16.840.1.101.3.4.3.20", asn1.RawValue{}, make([]byte, 63))},
 		{name: "not DER", der: []byte{0x30, 0x00}},
 	}
 	for _, tt := range tests {
