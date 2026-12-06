@@ -604,7 +604,7 @@ func getEd25519AlgorithmComponent(path string) cdx.Component {
 	comp := getGenericSignatureAlgorithmComponent(path)
 	comp.Name = "Ed25519"
 	comp.CryptoProperties.AlgorithmProperties.Curve = "Ed25519" // https://datatracker.ietf.org/doc/html/rfc8032
-	comp.CryptoProperties.OID = ed25519OID
+	comp.CryptoProperties.OID = "1.3.101.112"
 	return comp
 }
 

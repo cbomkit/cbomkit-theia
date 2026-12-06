@@ -25,8 +25,6 @@ import (
 	cdx "github.com/CycloneDX/cyclonedx-go"
 )
 
-const ed25519OID = "1.3.101.112"
-
 // Metadata and validation rules for a signature algorithm identified by its OID.
 type signatureAlgorithmDefinition struct {
 	name                   string
@@ -41,7 +39,7 @@ type signatureAlgorithmDefinition struct {
 // Ed25519 (RFC 8410), ML-DSA (RFC 9881), and pure SLH-DSA (RFC 9909) all require absent parameters.
 // See https://www.rfc-editor.org/rfc/rfc9909.html#appendix-B for the SLH-DSA sizes.
 var signatureAlgorithmDefinitionsByOID = map[string]signatureAlgorithmDefinition{
-	ed25519OID:                signatureAlgorithmWithoutParameters("Ed25519", "", ed25519.PublicKeySize, nil),
+	"1.3.101.112":             signatureAlgorithmWithoutParameters("Ed25519", "", ed25519.PublicKeySize, nil),
 	"2.16.840.1.101.3.4.3.17": signatureAlgorithmWithoutParameters("ML-DSA-44", "44", 1312, nil),
 	"2.16.840.1.101.3.4.3.18": signatureAlgorithmWithoutParameters("ML-DSA-65", "65", 1952, nil),
 	"2.16.840.1.101.3.4.3.19": signatureAlgorithmWithoutParameters("ML-DSA-87", "87", 2592, nil),
