@@ -128,15 +128,20 @@ func GenerateCdxComponents(certificateWithMetadata *CertificateWithMetadata) (*[
 
 // Generate the CycloneDX component for the certificate
 func (x509CertificateWithMetadata *CertificateWithMetadata) getCertificateComponent() cdx.Component {
+	// Resolve names for certificates that put the subject or issuer in other DN attributes.
+	subjectName := commonNameOrDistinguishedName(x509CertificateWithMetadata.Subject)
+	issuerName := commonNameOrDistinguishedName(x509CertificateWithMetadata.Issuer)
+
+	// Record the certificate metadata and its location in the scan.
 	return cdx.Component{
 		Type:   cdx.ComponentTypeCryptographicAsset,
-		Name:   x509CertificateWithMetadata.Subject.CommonName,
+		Name:   subjectName,
 		BOMRef: uuid.New().String(),
 		CryptoProperties: &cdx.CryptoProperties{
 			AssetType: cdx.CryptoAssetTypeCertificate,
 			CertificateProperties: &cdx.CertificateProperties{
-				SubjectName:          x509CertificateWithMetadata.Subject.CommonName,
-				IssuerName:           x509CertificateWithMetadata.Issuer.CommonName,
+				SubjectName:          subjectName,
+				IssuerName:           issuerName,
 				NotValidBefore:       x509CertificateWithMetadata.NotBefore.Format(time.RFC3339),
 				NotValidAfter:        x509CertificateWithMetadata.NotAfter.Format(time.RFC3339),
 				CertificateFormat:    x509CertificateWithMetadata.format,
@@ -150,6 +155,13 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getCertificateCompon
 				}},
 		},
 	}
+}
+
+func commonNameOrDistinguishedName(name pkix.Name) string {
+	if name.CommonName != "" {
+		return name.CommonName
+	}
+	return name.String()
 }
 
 type signatureAlgorithmResult struct {

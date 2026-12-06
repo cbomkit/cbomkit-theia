@@ -426,10 +426,11 @@ func TestIssue227_MalformedMLDSACertificates(t *testing.T) {
 func TestSLHDSACertificate(t *testing.T) {
 	// The example certificate from RFC 9909, see: https://www.rfc-editor.org/rfc/rfc9909.html#appendix-C.3
 	const (
-		name         = "SLH-DSA-SHA2-128s"
-		parameterSet = "128s"
-		oid          = "2.16.840.1.101.3.4.3.20"
-		keySize      = 32 * 8
+		name              = "SLH-DSA-SHA2-128s"
+		parameterSet      = "128s"
+		oid               = "2.16.840.1.101.3.4.3.20"
+		keySize           = 32 * 8
+		distinguishedName = "O=Bogus SLH-DSA-SHA2-128s CA,L=Paris,C=FR"
 	)
 	cryptoFunctions := &[]cdx.CryptoFunction{cdx.CryptoFunctionKeygen, cdx.CryptoFunctionSign, cdx.CryptoFunctionVerify}
 
@@ -462,7 +463,11 @@ func TestSLHDSACertificate(t *testing.T) {
 		}
 		foundCertificate = true
 		properties := component.CryptoProperties.CertificateProperties
-		// The example certificate has no common name, so its validity identifies it instead
+
+		// The fixture uses distinguished names without a common name.
+		assert.Equal(t, distinguishedName, component.Name)
+		assert.Equal(t, distinguishedName, properties.SubjectName)
+		assert.Equal(t, distinguishedName, properties.IssuerName)
 		assert.Equal(t, "2024-10-16T13:42:12Z", properties.NotValidBefore)
 		assert.Equal(t, "2034-10-14T13:42:12Z", properties.NotValidAfter)
 
