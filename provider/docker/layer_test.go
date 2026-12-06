@@ -47,10 +47,19 @@ var testFiles = []string{
 
 // newTestImage writes testFiles to a single layer image archive and loads it
 func newTestImage(t *testing.T) Layer {
+	var headers []tar.Header
+	for _, f := range testFiles {
+		headers = append(headers, tar.Header{Name: f, Typeflag: tar.TypeReg, Mode: 0o644})
+	}
+	return newTestImageFromHeaders(t, headers)
+}
+
+// newTestImageFromHeaders writes empty entries with the given headers to a single layer image archive and loads it
+func newTestImageFromHeaders(t *testing.T, headers []tar.Header) Layer {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	for _, f := range testFiles {
-		require.NoError(t, tw.WriteHeader(&tar.Header{Name: f, Typeflag: tar.TypeReg, Mode: 0o644}))
+	for _, h := range headers {
+		require.NoError(t, tw.WriteHeader(&h))
 	}
 	require.NoError(t, tw.Close())
 
@@ -156,4 +165,31 @@ func TestLayer_WalkDirSkipping(t *testing.T) {
 	assert.Contains(t, asked, "/vendor")
 	assert.NotContains(t, walked, "/vendor/lib.go")
 	assert.Len(t, walked, len(testFiles)-1)
+}
+
+// A link to an ancestor directory, as pnpm creates in node_modules, must not loop the walk, and every file must be
+// reached once, through its real path
+func TestLayer_WalkDirSkipsSymlinks(t *testing.T) {
+	layer := newTestImageFromHeaders(t, []tar.Header{
+		{Name: "app/node_modules/.pnpm/pkg@1.0.0/node_modules/pkg/cert.pem", Typeflag: tar.TypeReg, Mode: 0o644},
+		// pnpm links each package's dependencies, itself included, beside it
+		{Name: "app/node_modules/.pnpm/pkg@1.0.0/node_modules/self", Typeflag: tar.TypeSymlink, Linkname: ".."},
+		{Name: "app/node_modules/pkg", Typeflag: tar.TypeSymlink, Linkname: ".pnpm/pkg@1.0.0/node_modules/pkg"},
+		{Name: "app/current.pem", Typeflag: tar.TypeSymlink, Linkname: "node_modules/pkg/cert.pem"},
+	})
+
+	for name, skipDir := range map[string]func(string) bool{
+		"WalkDir":         nil,
+		"WalkDirSkipping": func(string) bool { return false },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var walked []string
+			err := layer.WalkDirSkipping(func(p string) error {
+				walked = append(walked, p)
+				return nil
+			}, skipDir)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"/app/node_modules/.pnpm/pkg@1.0.0/node_modules/pkg/cert.pem"}, walked)
+		})
+	}
 }
