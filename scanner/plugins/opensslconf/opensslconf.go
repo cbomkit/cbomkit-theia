@@ -361,11 +361,19 @@ func extractRelevantProperties(cfg map[string]map[string]string) []cdx.Property 
 	return properties
 }
 
-// detectGroups parses the Groups (or Curves) directive the same way
-// extractRelevantProperties finds it. An absent directive gives an empty list.
+// detectGroups parses the Groups (or Curves) directive for tlsGroups. Unlike
+// the property, it reads only the preferred sections: a Groups line in some
+// other section may configure a different SSL context, so it isn't taken as
+// the groups of the system default context. No match gives an empty list.
 func detectGroups(cfg map[string]map[string]string) tls.GroupList {
-	v, _ := getFirstKeyCI(cfg, propertySections, "Groups", "Curves")
-	return tls.ParseOpenSSLGroups(v)
+	for _, s := range propertySections {
+		if sec, ok := cfg[s]; ok {
+			if v, ok := lookupKeyCI(sec, []string{"Groups", "Curves"}); ok {
+				return tls.ParseOpenSSLGroups(v)
+			}
+		}
+	}
+	return tls.GroupList{}
 }
 
 // getFirstKeyCI is like getFirstKey but matches each of names case-insensitively,

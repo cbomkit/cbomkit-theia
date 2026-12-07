@@ -347,14 +347,12 @@ func Test_UpdateBOM_records_tlsGroups(t *testing.T) {
 
 	// The fixture sets Groups = X25519MLKEM768:X25519:P-256 and two TLS 1.3
 	// suites. The plugin builds one protocol component per configured TLS
-	// version, each with both suites.
-	want := []string{"X25519MLKEM768", "x25519", "secp256r1"}
-	got := tlsGroupsBySuite(bom)
-	for _, version := range []string{"1.2", "1.3"} {
-		for _, suite := range []string{"TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"} {
-			assert.Equal(t, want, got[version+" "+suite], version+" "+suite)
-		}
-	}
+	// version, each with both suites; only the TLS 1.3 component may carry
+	// groups on them.
+	assert.Equal(t, map[string][]string{
+		"1.3 TLS_AES_128_GCM_SHA256":       {"X25519MLKEM768", "x25519", "secp256r1"},
+		"1.3 TLS_CHACHA20_POLY1305_SHA256": {"X25519MLKEM768", "x25519", "secp256r1"},
+	}, tlsGroupsBySuite(bom))
 
 	var buf bytes.Buffer
 	require.NoError(t, cdx.NewBOMEncoder(&buf, cdx.BOMFileFormatJSON).Encode(bom))
@@ -379,6 +377,10 @@ Ciphersuites = TLS_AES_256_GCM_SHA384
 	assert.Equal(t, []string{"X25519MLKEM768", "x25519", "secp256r1"}, hybrid[suite])
 	assert.Equal(t, []string{"x25519", "secp256r1"}, classical[suite])
 
+	// The Curves alias works in any letter case.
+	assert.Equal(t, []string{"x25519", "secp384r1"},
+		tlsGroupsBySuite(scanOpenSSLConf(t, conf("curves = X25519:P-384")))[suite])
+
 	// Lists that can't be mapped accurately leave tlsGroups out.
 	for _, groups := range []string{
 		"",                                   // no Groups line
@@ -388,4 +390,31 @@ Ciphersuites = TLS_AES_256_GCM_SHA384
 	} {
 		assert.Empty(t, tlsGroupsBySuite(scanOpenSSLConf(t, conf(groups))), groups)
 	}
+}
+
+// A TLS 1.2-only configuration must not show TLS 1.3 groups, even though the
+// plugin lists the configured TLS 1.3 suites under the TLS 1.2 component.
+func Test_UpdateBOM_tlsGroups_not_on_wrong_TLS_version(t *testing.T) {
+	bom := scanOpenSSLConf(t, `
+[system_default_sect]
+MinProtocol = TLSv1.2
+MaxProtocol = TLSv1.2
+Ciphersuites = TLS_AES_128_GCM_SHA256
+Groups = X25519MLKEM768:X25519
+`)
+	assert.Empty(t, tlsGroupsBySuite(bom))
+}
+
+// Only the system default sections count for tlsGroups; a Groups line in an
+// unrelated section is kept as a property but not mapped.
+func Test_UpdateBOM_tlsGroups_ignore_other_sections(t *testing.T) {
+	bom := scanOpenSSLConf(t, `
+[system_default_sect]
+MinProtocol = TLSv1.3
+Ciphersuites = TLS_AES_128_GCM_SHA256
+
+[aclient]
+Groups = X25519
+`)
+	assert.Empty(t, tlsGroupsBySuite(bom))
 }

@@ -82,16 +82,29 @@ func isTLS13Suite(cs *cipherSuite) bool {
 // AddTLSGroups sets cipherSuites[].tlsGroups on a TLS protocol component
 // as the CycloneDX mapper emits it, using GroupsForCipherSuite for each
 // suite. Suites it maps to no group are left without tlsGroups.
+//
+// Groups are only set on suites that belong to the component's TLS version:
+// TLS 1.3 suites on a "1.3" component, other suites on other versions. A
+// suite listed under the wrong version gets none, so the component never
+// claims a key exchange its version can't negotiate.
 func AddTLSGroups(proto *cdx.Component, groups GroupList) {
 	if proto == nil || proto.CryptoProperties == nil || proto.CryptoProperties.ProtocolProperties == nil {
 		return
 	}
-	suites := proto.CryptoProperties.ProtocolProperties.CipherSuites
-	if suites == nil {
+	pp := proto.CryptoProperties.ProtocolProperties
+	if pp.CipherSuites == nil {
 		return
 	}
-	for i := range *suites {
-		cs := &(*suites)[i]
+	if err := loadCipherSuitesDB(); err != nil {
+		return
+	}
+	tls13Protocol := strings.TrimSpace(pp.Version) == "1.3"
+	for i := range *pp.CipherSuites {
+		cs := &(*pp.CipherSuites)[i]
+		entry, ok := cipherSuiteDB.byName[cs.Name]
+		if !ok || isTLS13Suite(entry) != tls13Protocol {
+			continue
+		}
 		if names := GroupsForCipherSuite(cs.Name, groups); len(names) > 0 {
 			cs.TLSGroups = &names
 		}

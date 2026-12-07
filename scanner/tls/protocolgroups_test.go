@@ -20,7 +20,6 @@ import (
 	"testing"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -46,23 +45,33 @@ func protocolComponent(version string, suiteNames []string) *cdx.Component {
 	}
 }
 
-func TestAddTLSGroups(t *testing.T) {
-	suites := []string{"TLS_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_RSA_WITH_AES_128_GCM_SHA256"}
-	proto := protocolComponent("1.3", suites)
-	require.NotNil(t, proto)
-
-	AddTLSGroups(proto, ParseOpenSSLGroups("X25519MLKEM768:x25519:secp256r1"))
-
+func suiteGroups(proto *cdx.Component) map[string][]string {
 	got := map[string][]string{}
 	for _, cs := range *proto.CryptoProperties.ProtocolProperties.CipherSuites {
 		if cs.TLSGroups != nil {
 			got[cs.Name] = *cs.TLSGroups
 		}
 	}
+	return got
+}
+
+func TestAddTLSGroups(t *testing.T) {
+	suites := []string{"TLS_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", "TLS_RSA_WITH_AES_128_GCM_SHA256"}
+	groups := ParseOpenSSLGroups("X25519MLKEM768:x25519:secp256r1")
+
+	proto13 := protocolComponent("1.3", suites)
+	require.NotNil(t, proto13)
+	AddTLSGroups(proto13, groups)
 	assert.Equal(t, map[string][]string{
-		"TLS_AES_128_GCM_SHA256":                []string{"X25519MLKEM768", "x25519", "secp256r1"},
-		"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256": []string{"x25519", "secp256r1"},
-	}, got)
+		"TLS_AES_128_GCM_SHA256": {"X25519MLKEM768", "x25519", "secp256r1"},
+	}, suiteGroups(proto13), "a TLS 1.3 component takes groups only on TLS 1.3 suites")
+
+	proto12 := protocolComponent("1.2", suites)
+	require.NotNil(t, proto12)
+	AddTLSGroups(proto12, groups)
+	assert.Equal(t, map[string][]string{
+		"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256": {"x25519", "secp256r1"},
+	}, suiteGroups(proto12), "a TLS 1.2 component takes groups only on TLS 1.2 suites")
 }
 
 func TestAddTLSGroups_NotAccurate(t *testing.T) {
