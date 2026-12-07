@@ -17,6 +17,7 @@
 package tls
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -39,13 +40,14 @@ func TestParseOpenSSLGroups(t *testing.T) {
 		assert.Equal(t, 3, l.Groups[0].NISTLevel)
 		assert.Equal(t, GroupKindClassical, l.Groups[1].Kind)
 		assert.True(t, l.HasPostQuantum())
-		assert.False(t, l.IncludesDefault)
+		assert.True(t, l.Accurate())
 	})
 
 	t.Run("classical only", func(t *testing.T) {
 		l := ParseOpenSSLGroups("X25519:P-256")
 		assert.Equal(t, []string{"x25519", "secp256r1"}, names(l.Groups))
 		assert.False(t, l.HasPostQuantum())
+		assert.True(t, l.Accurate())
 	})
 
 	t.Run("pure ML-KEM", func(t *testing.T) {
@@ -56,8 +58,8 @@ func TestParseOpenSSLGroups(t *testing.T) {
 	})
 
 	t.Run("names are case-insensitive and aliases map to IANA names", func(t *testing.T) {
-		l := ParseOpenSSLGroups("x25519mlkem768:SECP384R1:p-521:Prime256v1")
-		assert.Equal(t, []string{"X25519MLKEM768", "secp384r1", "secp521r1", "secp256r1"}, names(l.Groups))
+		l := ParseOpenSSLGroups("x25519mlkem768:SECP384R1:p-521:Prime256v1:K-163:prime192v1")
+		assert.Equal(t, []string{"X25519MLKEM768", "secp384r1", "secp521r1", "secp256r1", "sect163k1", "secp192r1"}, names(l.Groups))
 		assert.Equal(t, "x25519mlkem768", l.Groups[0].Configured)
 	})
 
@@ -70,21 +72,26 @@ func TestParseOpenSSLGroups(t *testing.T) {
 		assert.False(t, l.Groups[2].KeyShare)
 		assert.True(t, l.Groups[2].Optional)
 		assert.True(t, l.Groups[3].Optional)
+		assert.True(t, l.Accurate())
 	})
 
-	t.Run("combined prefixes in either order", func(t *testing.T) {
+	t.Run("one of each prefix, in either order", func(t *testing.T) {
 		l := ParseOpenSSLGroups("?*X25519MLKEM768:*?x25519")
 		for _, g := range l.Groups {
 			assert.True(t, g.KeyShare, g.Name)
 			assert.True(t, g.Optional, g.Name)
 		}
+		assert.True(t, l.Accurate())
 	})
 
-	t.Run("DEFAULT keyword is flagged, not expanded", func(t *testing.T) {
-		l := ParseOpenSSLGroups("DEFAULT")
-		assert.True(t, l.IncludesDefault)
-		assert.Empty(t, l.Groups)
-		assert.False(t, l.HasPostQuantum())
+	t.Run("DEFAULT and DEFAULT_SUITE_B are flagged, not expanded", func(t *testing.T) {
+		for _, v := range []string{"DEFAULT", "*default", "DEFAULT_SUITE_B"} {
+			l := ParseOpenSSLGroups(v)
+			assert.True(t, l.IncludesDefault, v)
+			assert.Empty(t, l.Groups, v)
+			assert.Empty(t, l.SyntaxError, v)
+			assert.False(t, l.Accurate(), v)
+		}
 	})
 
 	t.Run("removing the hybrid group from DEFAULT", func(t *testing.T) {
@@ -94,10 +101,13 @@ func TestParseOpenSSLGroups(t *testing.T) {
 		assert.Equal(t, []string{"X25519MLKEM768"}, names(l.Removed))
 	})
 
-	t.Run("removal drops an earlier explicit group", func(t *testing.T) {
+	t.Run("removal drops an earlier group, and a group can come back", func(t *testing.T) {
 		l := ParseOpenSSLGroups("X25519MLKEM768:x25519:-X25519MLKEM768")
 		assert.Equal(t, []string{"x25519"}, names(l.Groups))
 		assert.False(t, l.HasPostQuantum())
+
+		l = ParseOpenSSLGroups("x25519:-x25519:x25519")
+		assert.Equal(t, []string{"x25519"}, names(l.Groups))
 	})
 
 	t.Run("duplicates keep the first position", func(t *testing.T) {
@@ -105,38 +115,65 @@ func TestParseOpenSSLGroups(t *testing.T) {
 		assert.Equal(t, []string{"x25519", "X25519MLKEM768"}, names(l.Groups))
 	})
 
-	t.Run("unknown names are kept as configured", func(t *testing.T) {
+	t.Run("unknown group without ? makes the list inaccurate", func(t *testing.T) {
 		l := ParseOpenSSLGroups("x25519_kyber768:x25519")
 		assert.Equal(t, []string{"x25519_kyber768", "x25519"}, names(l.Groups))
 		assert.False(t, l.Groups[0].Known)
 		assert.Equal(t, GroupKindUnknown, l.Groups[0].Kind)
-		assert.True(t, l.Groups[1].Known)
+		assert.Equal(t, []string{"x25519_kyber768"}, l.UnknownRequired)
+		assert.Empty(t, l.SyntaxError)
+		assert.False(t, l.Accurate())
 	})
 
-	t.Run("empty and whitespace-only values", func(t *testing.T) {
-		for _, v := range []string{"", "   ", "::", " / "} {
+	t.Run("unknown group with ? is skipped by OpenSSL", func(t *testing.T) {
+		l := ParseOpenSSLGroups("?x25519_kyber768:x25519")
+		assert.Empty(t, l.UnknownRequired)
+		assert.True(t, l.Accurate())
+	})
+
+	t.Run("syntax OpenSSL rejects", func(t *testing.T) {
+		for _, v := range []string{
+			"**x25519", "??x25519", "--x25519",
+			"?DEFAULT", "-DEFAULT",
+			"x25519::P-256", "x25519:", ":x25519", "x25519/", "/x25519", "x25519 / / P-256",
+			"*", "?-",
+			"* x25519",
+		} {
+			l := ParseOpenSSLGroups(v)
+			assert.NotEmpty(t, l.SyntaxError, v)
+			assert.False(t, l.Accurate(), v)
+		}
+	})
+
+	t.Run("empty and whitespace-only values are an empty list", func(t *testing.T) {
+		for _, v := range []string{"", "   "} {
 			l := ParseOpenSSLGroups(v)
 			assert.Empty(t, l.Groups, v)
-			assert.False(t, l.IncludesDefault, v)
+			assert.Empty(t, l.SyntaxError, v)
+			assert.True(t, l.Accurate(), v)
 		}
 	})
 }
 
 func TestLookupGroup(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		iana      string
-		codepoint uint16
-		kind      GroupKind
-		level     int
+		name         string
+		iana         string
+		codepoint    uint16
+		kind         GroupKind
+		level        int
+		tls12, tls13 bool
 	}{
-		{"SecP256r1MLKEM768", "SecP256r1MLKEM768", 0x11EB, GroupKindHybrid, 3},
-		{"SecP384r1MLKEM1024", "SecP384r1MLKEM1024", 0x11ED, GroupKindHybrid, 5},
-		{"MLKEM512", "MLKEM512", 0x0200, GroupKindPostQuantum, 1},
-		{"MLKEM1024", "MLKEM1024", 0x0202, GroupKindPostQuantum, 5},
-		{"X448", "x448", 0x001E, GroupKindClassical, 0},
-		{"ffdhe3072", "ffdhe3072", 0x0101, GroupKindClassical, 0},
-		{"brainpoolP256r1tls13", "brainpoolP256r1tls13", 0x001F, GroupKindClassical, 0},
+		{"SecP256r1MLKEM768", "SecP256r1MLKEM768", 0x11EB, GroupKindHybrid, 3, false, true},
+		{"SecP384r1MLKEM1024", "SecP384r1MLKEM1024", 0x11ED, GroupKindHybrid, 5, false, true},
+		{"MLKEM512", "MLKEM512", 0x0200, GroupKindPostQuantum, 1, false, true},
+		{"MLKEM1024", "MLKEM1024", 0x0202, GroupKindPostQuantum, 5, false, true},
+		{"X448", "x448", 0x001E, GroupKindClassical, 0, true, true},
+		{"secp256k1", "secp256k1", 0x0016, GroupKindClassical, 0, true, false},
+		{"B-571", "sect571r1", 0x000E, GroupKindClassical, 0, true, false},
+		{"ffdhe3072", "ffdhe3072", 0x0101, GroupKindClassical, 0, false, true},
+		{"brainpoolP256r1", "brainpoolP256r1", 0x001A, GroupKindClassical, 0, true, false},
+		{"brainpoolP256r1tls13", "brainpoolP256r1tls13", 0x001F, GroupKindClassical, 0, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, ok := LookupGroup(tc.name)
@@ -145,9 +182,28 @@ func TestLookupGroup(t *testing.T) {
 			assert.Equal(t, tc.codepoint, g.Codepoint)
 			assert.Equal(t, tc.kind, g.Kind)
 			assert.Equal(t, tc.level, g.NISTLevel)
+			assert.Equal(t, tc.tls12, g.TLS12)
+			assert.Equal(t, tc.tls13, g.TLS13)
 		})
 	}
 
 	_, ok := LookupGroup("not-a-group")
 	assert.False(t, ok)
+}
+
+func TestGroupTableConsistency(t *testing.T) {
+	names := map[string]bool{}
+	codepoints := map[uint16]bool{}
+	for _, g := range knownGroups {
+		assert.False(t, names[strings.ToLower(g.Name)], "duplicate name "+g.Name)
+		assert.False(t, codepoints[g.Codepoint], "duplicate code point of "+g.Name)
+		assert.True(t, g.TLS12 || g.TLS13, g.Name+" is usable in no TLS version")
+		names[strings.ToLower(g.Name)] = true
+		codepoints[g.Codepoint] = true
+	}
+	for alias, name := range groupAliases {
+		g, ok := LookupGroup(alias)
+		assert.True(t, ok, alias)
+		assert.Equal(t, name, g.Name, alias)
+	}
 }

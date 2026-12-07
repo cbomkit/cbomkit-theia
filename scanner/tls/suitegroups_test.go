@@ -23,7 +23,8 @@ import (
 )
 
 func TestGroupsForCipherSuite(t *testing.T) {
-	mixed := ParseOpenSSLGroups("X25519MLKEM768:x25519:secp384r1:ffdhe3072:MLKEM1024:unknown_group")
+	mixed := ParseOpenSSLGroups("X25519MLKEM768:x25519:secp384r1:ffdhe3072:MLKEM1024:secp256k1")
+	brainpool := ParseOpenSSLGroups("brainpoolP256r1tls13:brainpoolP256r1:x25519")
 
 	for _, tc := range []struct {
 		name   string
@@ -31,22 +32,30 @@ func TestGroupsForCipherSuite(t *testing.T) {
 		groups GroupList
 		want   []string
 	}{
-		{"TLS 1.3 suite takes every known group", "TLS_AES_128_GCM_SHA256", mixed,
+		{"TLS 1.3 suite takes the TLS 1.3 groups", "TLS_AES_128_GCM_SHA256", mixed,
 			[]string{"X25519MLKEM768", "x25519", "secp384r1", "ffdhe3072", "MLKEM1024"}},
 		{"TLS 1.3 ChaCha20 suite", "TLS_CHACHA20_POLY1305_SHA256", ParseOpenSSLGroups("X25519MLKEM768"),
 			[]string{"X25519MLKEM768"}},
-		{"TLS 1.2 ECDHE suite takes only elliptic curves", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", mixed,
-			[]string{"x25519", "secp384r1"}},
-		{"TLS 1.2 ECDHE-PSK suite takes only elliptic curves", "TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256", mixed,
-			[]string{"x25519", "secp384r1"}},
-		{"TLS 1.2 DHE suite takes only ffdhe groups", "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256", mixed,
-			[]string{"ffdhe3072"}},
+		{"TLS 1.2 ECDHE suite takes the TLS 1.2 curves", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", mixed,
+			[]string{"x25519", "secp384r1", "secp256k1"}},
+		{"TLS 1.2 ECDHE-PSK suite", "TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256", mixed,
+			[]string{"x25519", "secp384r1", "secp256k1"}},
+		{"brainpool: TLS 1.3 code point on TLS 1.3 suites", "TLS_AES_256_GCM_SHA384", brainpool,
+			[]string{"brainpoolP256r1tls13", "x25519"}},
+		{"brainpool: TLS 1.2 code point on TLS 1.2 suites", "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", brainpool,
+			[]string{"brainpoolP256r1", "x25519"}},
+		{"DHE suites use DH parameters, not the group list", "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256", mixed, nil},
 		{"RSA key transport negotiates no group", "TLS_RSA_WITH_AES_128_GCM_SHA256", mixed, nil},
 		{"static ECDH negotiates no group", "TLS_ECDH_ECDSA_WITH_AES_128_GCM_SHA256", mixed, nil},
 		{"PSK negotiates no group", "TLS_PSK_WITH_AES_128_GCM_SHA256", mixed, nil},
-		{"ECDHE suite with only post-quantum groups", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+		{"ECDHE suite with only TLS 1.3 groups", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
 			ParseOpenSSLGroups("X25519MLKEM768:MLKEM768"), nil},
-		{"DEFAULT is not guessed", "TLS_AES_128_GCM_SHA256", ParseOpenSSLGroups("X25519MLKEM768:DEFAULT"), nil},
+		{"optional unknown group is skipped", "TLS_AES_128_GCM_SHA256",
+			ParseOpenSSLGroups("?x25519_kyber768:x25519"), []string{"x25519"}},
+		{"required unknown group: not accurate", "TLS_AES_128_GCM_SHA256",
+			ParseOpenSSLGroups("X25519MLKEM768:x25519_kyber768"), nil},
+		{"DEFAULT: not accurate", "TLS_AES_128_GCM_SHA256", ParseOpenSSLGroups("X25519MLKEM768:DEFAULT"), nil},
+		{"syntax error: not accurate", "TLS_AES_128_GCM_SHA256", ParseOpenSSLGroups("X25519MLKEM768::x25519"), nil},
 		{"empty list", "TLS_AES_128_GCM_SHA256", ParseOpenSSLGroups(""), nil},
 		{"unknown suite", "TLS_NOT_A_SUITE", mixed, nil},
 	} {

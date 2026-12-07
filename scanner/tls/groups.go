@@ -16,7 +16,10 @@
 
 package tls
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // GroupKind says whether a TLS key-exchange group resists a quantum attacker.
 type GroupKind int
@@ -49,46 +52,101 @@ func (k GroupKind) String() string {
 // "TLS Supported Groups" registry.
 type GroupInfo struct {
 	Name      string // IANA name, e.g. "X25519MLKEM768" or "secp256r1"
-	Codepoint uint16 // IANA codepoint, e.g. 0x11EC
+	Codepoint uint16 // IANA code point, e.g. 0x11EC
 	Kind      GroupKind
 	// NISTLevel is the NIST post-quantum security category of the ML-KEM
 	// part (1, 3 or 5). It is 0 for classical groups.
 	NISTLevel int
+	// TLS12 and TLS13 say in which TLS versions OpenSSL negotiates the group.
+	TLS12 bool
+	TLS13 bool
 }
 
+func group(name string, codepoint uint16, kind GroupKind, nistLevel int, tls12, tls13 bool) GroupInfo {
+	return GroupInfo{Name: name, Codepoint: codepoint, Kind: kind, NISTLevel: nistLevel, TLS12: tls12, TLS13: tls13}
+}
+
+// knownGroups mirrors the group table of the OpenSSL 3.5 default provider
+// (providers/common/capabilities.c), including the TLS versions each group
+// is limited to, with the IANA name and code point of each group.
 var knownGroups = []GroupInfo{
-	{Name: "secp256r1", Codepoint: 0x0017, Kind: GroupKindClassical},
-	{Name: "secp384r1", Codepoint: 0x0018, Kind: GroupKindClassical},
-	{Name: "secp521r1", Codepoint: 0x0019, Kind: GroupKindClassical},
-	{Name: "brainpoolP256r1", Codepoint: 0x001A, Kind: GroupKindClassical},
-	{Name: "brainpoolP384r1", Codepoint: 0x001B, Kind: GroupKindClassical},
-	{Name: "brainpoolP512r1", Codepoint: 0x001C, Kind: GroupKindClassical},
-	{Name: "x25519", Codepoint: 0x001D, Kind: GroupKindClassical},
-	{Name: "x448", Codepoint: 0x001E, Kind: GroupKindClassical},
-	{Name: "brainpoolP256r1tls13", Codepoint: 0x001F, Kind: GroupKindClassical},
-	{Name: "brainpoolP384r1tls13", Codepoint: 0x0020, Kind: GroupKindClassical},
-	{Name: "brainpoolP512r1tls13", Codepoint: 0x0021, Kind: GroupKindClassical},
-	{Name: "ffdhe2048", Codepoint: 0x0100, Kind: GroupKindClassical},
-	{Name: "ffdhe3072", Codepoint: 0x0101, Kind: GroupKindClassical},
-	{Name: "ffdhe4096", Codepoint: 0x0102, Kind: GroupKindClassical},
-	{Name: "ffdhe6144", Codepoint: 0x0103, Kind: GroupKindClassical},
-	{Name: "ffdhe8192", Codepoint: 0x0104, Kind: GroupKindClassical},
-	{Name: "MLKEM512", Codepoint: 0x0200, Kind: GroupKindPostQuantum, NISTLevel: 1},
-	{Name: "MLKEM768", Codepoint: 0x0201, Kind: GroupKindPostQuantum, NISTLevel: 3},
-	{Name: "MLKEM1024", Codepoint: 0x0202, Kind: GroupKindPostQuantum, NISTLevel: 5},
-	{Name: "SecP256r1MLKEM768", Codepoint: 0x11EB, Kind: GroupKindHybrid, NISTLevel: 3},
-	{Name: "X25519MLKEM768", Codepoint: 0x11EC, Kind: GroupKindHybrid, NISTLevel: 3},
-	{Name: "SecP384r1MLKEM1024", Codepoint: 0x11ED, Kind: GroupKindHybrid, NISTLevel: 5},
+	// Deprecated curves, TLS 1.2 and earlier only (RFC 4492, RFC 8422).
+	group("sect163k1", 0x0001, GroupKindClassical, 0, true, false),
+	group("sect163r1", 0x0002, GroupKindClassical, 0, true, false),
+	group("sect163r2", 0x0003, GroupKindClassical, 0, true, false),
+	group("sect193r1", 0x0004, GroupKindClassical, 0, true, false),
+	group("sect193r2", 0x0005, GroupKindClassical, 0, true, false),
+	group("sect233k1", 0x0006, GroupKindClassical, 0, true, false),
+	group("sect233r1", 0x0007, GroupKindClassical, 0, true, false),
+	group("sect239k1", 0x0008, GroupKindClassical, 0, true, false),
+	group("sect283k1", 0x0009, GroupKindClassical, 0, true, false),
+	group("sect283r1", 0x000A, GroupKindClassical, 0, true, false),
+	group("sect409k1", 0x000B, GroupKindClassical, 0, true, false),
+	group("sect409r1", 0x000C, GroupKindClassical, 0, true, false),
+	group("sect571k1", 0x000D, GroupKindClassical, 0, true, false),
+	group("sect571r1", 0x000E, GroupKindClassical, 0, true, false),
+	group("secp160k1", 0x000F, GroupKindClassical, 0, true, false),
+	group("secp160r1", 0x0010, GroupKindClassical, 0, true, false),
+	group("secp160r2", 0x0011, GroupKindClassical, 0, true, false),
+	group("secp192k1", 0x0012, GroupKindClassical, 0, true, false),
+	group("secp192r1", 0x0013, GroupKindClassical, 0, true, false),
+	group("secp224k1", 0x0014, GroupKindClassical, 0, true, false),
+	group("secp224r1", 0x0015, GroupKindClassical, 0, true, false),
+	group("secp256k1", 0x0016, GroupKindClassical, 0, true, false),
+	// Curves for all TLS versions.
+	group("secp256r1", 0x0017, GroupKindClassical, 0, true, true),
+	group("secp384r1", 0x0018, GroupKindClassical, 0, true, true),
+	group("secp521r1", 0x0019, GroupKindClassical, 0, true, true),
+	group("x25519", 0x001D, GroupKindClassical, 0, true, true),
+	group("x448", 0x001E, GroupKindClassical, 0, true, true),
+	// Brainpool curves: one code point for TLS 1.2 (RFC 7027), another for
+	// TLS 1.3 (RFC 8734).
+	group("brainpoolP256r1", 0x001A, GroupKindClassical, 0, true, false),
+	group("brainpoolP384r1", 0x001B, GroupKindClassical, 0, true, false),
+	group("brainpoolP512r1", 0x001C, GroupKindClassical, 0, true, false),
+	group("brainpoolP256r1tls13", 0x001F, GroupKindClassical, 0, false, true),
+	group("brainpoolP384r1tls13", 0x0020, GroupKindClassical, 0, false, true),
+	group("brainpoolP512r1tls13", 0x0021, GroupKindClassical, 0, false, true),
+	// Finite-field groups (RFC 7919). OpenSSL negotiates them in TLS 1.3
+	// only; TLS 1.2 DHE suites use DH parameters instead.
+	group("ffdhe2048", 0x0100, GroupKindClassical, 0, false, true),
+	group("ffdhe3072", 0x0101, GroupKindClassical, 0, false, true),
+	group("ffdhe4096", 0x0102, GroupKindClassical, 0, false, true),
+	group("ffdhe6144", 0x0103, GroupKindClassical, 0, false, true),
+	group("ffdhe8192", 0x0104, GroupKindClassical, 0, false, true),
+	// ML-KEM and hybrid groups, TLS 1.3 only.
+	group("MLKEM512", 0x0200, GroupKindPostQuantum, 1, false, true),
+	group("MLKEM768", 0x0201, GroupKindPostQuantum, 3, false, true),
+	group("MLKEM1024", 0x0202, GroupKindPostQuantum, 5, false, true),
+	group("SecP256r1MLKEM768", 0x11EB, GroupKindHybrid, 3, false, true),
+	group("X25519MLKEM768", 0x11EC, GroupKindHybrid, 3, false, true),
+	group("SecP384r1MLKEM1024", 0x11ED, GroupKindHybrid, 5, false, true),
 }
 
-// groupAliases maps the lower-cased names OpenSSL accepts that differ from
-// the IANA name to the IANA name.
+// groupAliases maps the other names OpenSSL 3.5 accepts for a group (its
+// TLS aliases and the curve names it also matches) to the IANA name.
 var groupAliases = map[string]string{
-	"p-256":      "secp256r1",
+	"K-163":      "sect163k1",
+	"B-163":      "sect163r2",
+	"K-233":      "sect233k1",
+	"B-233":      "sect233r1",
+	"K-283":      "sect283k1",
+	"B-283":      "sect283r1",
+	"K-409":      "sect409k1",
+	"B-409":      "sect409r1",
+	"K-571":      "sect571k1",
+	"B-571":      "sect571r1",
+	"P-192":      "secp192r1",
+	"prime192v1": "secp192r1",
+	"P-224":      "secp224r1",
+	"P-256":      "secp256r1",
 	"prime256v1": "secp256r1",
-	"p-384":      "secp384r1",
-	"p-521":      "secp521r1",
+	"P-384":      "secp384r1",
+	"P-521":      "secp521r1",
 }
+
+// defaultPseudoGroups are the names OpenSSL expands into a built-in list.
+var defaultPseudoGroups = []string{"DEFAULT", "DEFAULT_SUITE_B"}
 
 var groupsByLowerName = func() map[string]GroupInfo {
 	m := make(map[string]GroupInfo, len(knownGroups)+len(groupAliases))
@@ -96,13 +154,18 @@ var groupsByLowerName = func() map[string]GroupInfo {
 		m[strings.ToLower(g.Name)] = g
 	}
 	for alias, name := range groupAliases {
-		m[alias] = m[strings.ToLower(name)]
+		g, ok := m[strings.ToLower(name)]
+		if !ok {
+			panic(fmt.Sprintf("tls: group alias %q points to unknown group %q", alias, name))
+		}
+		m[strings.ToLower(alias)] = g
 	}
 	return m
 }()
 
-// LookupGroup returns the group for a name OpenSSL accepts, matched
-// case-insensitively, and whether the name is known.
+// LookupGroup returns the group for a name OpenSSL accepts and whether the
+// name is known. Names are matched case-insensitively, as OpenSSL 3.5 does;
+// earlier OpenSSL versions match them case-sensitively.
 func LookupGroup(name string) (GroupInfo, bool) {
 	g, ok := groupsByLowerName[strings.ToLower(strings.TrimSpace(name))]
 	return g, ok
@@ -113,10 +176,11 @@ type ConfiguredGroup struct {
 	GroupInfo
 	// Configured is the name as written in the configuration, without prefixes.
 	Configured string
-	// Known is false when the name is not in the IANA registry table above.
-	// Name is then the configured name and Kind is GroupKindUnknown.
+	// Known is false when the name is not in the group table. Name is then
+	// the configured name and Kind is GroupKindUnknown.
 	Known bool
-	// Tuple is the 0-based index of the "/"-separated tuple the group is in.
+	// Tuple is the 0-based index of the "/"-separated tuple the group is
+	// written in. Unlike OpenSSL, empty tuples are not compacted away.
 	Tuple int
 	// KeyShare is set for a "*" prefix: a key share is sent for this group.
 	KeyShare bool
@@ -129,66 +193,125 @@ type GroupList struct {
 	// Groups are the configured groups in preference order. Duplicates and
 	// groups removed with a "-" prefix are left out.
 	Groups []ConfiguredGroup
-	// Removed are the groups named with a "-" prefix.
+	// Removed are the groups written with a "-" prefix, whether or not they
+	// were in the list before.
 	Removed []ConfiguredGroup
-	// IncludesDefault is set when the list contains the DEFAULT keyword. The
-	// groups DEFAULT stands for depend on the OpenSSL version and are not
-	// added to Groups.
+	// IncludesDefault is set when the list contains DEFAULT or
+	// DEFAULT_SUITE_B. The groups these stand for depend on the OpenSSL
+	// version and are not added to Groups.
 	IncludesDefault bool
+	// UnknownRequired are names that are not in the group table and have no
+	// "?" prefix. OpenSSL's default provider rejects such a list; a
+	// third-party provider may supply the group.
+	UnknownRequired []string
+	// SyntaxError is set when OpenSSL would reject the list as malformed.
+	SyntaxError string
+}
+
+// Accurate reports whether the configured groups are exactly the groups
+// OpenSSL would use: the list is well formed, does not rely on a built-in
+// DEFAULT list, and needs no group outside the table.
+func (l GroupList) Accurate() bool {
+	return l.SyntaxError == "" && !l.IncludesDefault && len(l.UnknownRequired) == 0
+}
+
+// HasPostQuantum reports whether any configured group is hybrid or
+// post-quantum.
+func (l GroupList) HasPostQuantum() bool {
+	for _, g := range l.Groups {
+		if g.Kind == GroupKindHybrid || g.Kind == GroupKindPostQuantum {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseOpenSSLGroups parses the value of an OpenSSL "Groups" or "Curves"
 // directive, nginx "ssl_ecdh_curve" or a similar setting.
 //
-// It reads the syntax OpenSSL 3.5 accepts: groups separated by ":",
-// tuples separated by "/", the prefixes "?" (ignore if unknown), "*"
-// (send a key share) and "-" (remove from the list), and the DEFAULT
-// keyword. Lists in the older plain colon-separated form parse as a single
-// tuple.
+// It follows the OpenSSL 3.5 syntax (SSL_CTX_set1_groups_list): groups
+// separated by ":", tuples separated by "/", at most one each of the
+// prefixes "?" (ignore if unknown), "*" (send a key share) and "-" (remove
+// from the list), and the DEFAULT and DEFAULT_SUITE_B pseudo-groups, which
+// take only a "*" prefix. Lists in the older plain colon-separated form
+// parse as a single tuple. An empty value is an empty list.
 func ParseOpenSSLGroups(value string) GroupList {
 	var list GroupList
+	if strings.TrimSpace(value) == "" {
+		return list
+	}
+	fail := func(format string, args ...any) {
+		if list.SyntaxError == "" {
+			list.SyntaxError = fmt.Sprintf(format, args...)
+		}
+	}
 	seen := make(map[string]bool)
 
 	for tupleIndex, tuple := range strings.Split(value, "/") {
-		for _, token := range strings.Split(tuple, ":") {
-			token = strings.TrimSpace(token)
+		if strings.TrimSpace(tuple) == "" {
+			fail("empty tuple %d", tupleIndex)
+			continue
+		}
+		for _, element := range strings.Split(tuple, ":") {
+			element = strings.TrimSpace(element)
+			if element == "" {
+				fail("empty group in tuple %d", tupleIndex)
+				continue
+			}
+
+			name := element
 			optional, keyShare, remove := false, false, false
 		prefixes:
-			for len(token) > 0 {
-				switch token[0] {
+			for len(name) > 0 {
+				var flag *bool
+				switch name[0] {
 				case '?':
-					optional = true
+					flag = &optional
 				case '*':
-					keyShare = true
+					flag = &keyShare
 				case '-':
-					remove = true
+					flag = &remove
 				default:
 					break prefixes
 				}
-				token = token[1:]
+				if *flag {
+					fail("repeated %q prefix in %q", name[0], element)
+				}
+				*flag = true
+				name = name[1:]
 			}
-			token = strings.TrimSpace(token)
-			if token == "" {
+			if name == "" {
+				fail("prefix without a group name in %q", element)
 				continue
 			}
-			if strings.EqualFold(token, "DEFAULT") {
-				if !remove {
-					list.IncludesDefault = true
+			if name != strings.TrimSpace(name) {
+				fail("space after a prefix in %q", element)
+				name = strings.TrimSpace(name)
+			}
+
+			if isDefaultPseudoGroup(name) {
+				if optional || remove {
+					fail("only the \"*\" prefix is allowed before %s", name)
+					continue
 				}
+				list.IncludesDefault = true
 				continue
 			}
 
 			entry := ConfiguredGroup{
-				Configured: token,
+				Configured: name,
 				Tuple:      tupleIndex,
 				KeyShare:   keyShare,
 				Optional:   optional,
 			}
-			if info, ok := LookupGroup(token); ok {
+			if info, ok := LookupGroup(name); ok {
 				entry.GroupInfo = info
 				entry.Known = true
 			} else {
-				entry.GroupInfo = GroupInfo{Name: token, Kind: GroupKindUnknown}
+				entry.GroupInfo = GroupInfo{Name: name, Kind: GroupKindUnknown}
+				if !optional && !remove {
+					list.UnknownRequired = append(list.UnknownRequired, name)
+				}
 			}
 			key := strings.ToLower(entry.Name)
 
@@ -216,11 +339,9 @@ func ParseOpenSSLGroups(value string) GroupList {
 	return list
 }
 
-// HasPostQuantum reports whether any configured group is hybrid or
-// post-quantum.
-func (l GroupList) HasPostQuantum() bool {
-	for _, g := range l.Groups {
-		if g.Kind == GroupKindHybrid || g.Kind == GroupKindPostQuantum {
+func isDefaultPseudoGroup(name string) bool {
+	for _, d := range defaultPseudoGroups {
+		if strings.EqualFold(name, d) {
 			return true
 		}
 	}

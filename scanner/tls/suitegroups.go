@@ -19,23 +19,24 @@ package tls
 import "strings"
 
 // GroupsForCipherSuite returns the IANA names of the configured groups that
-// can be negotiated with the named cipher suite, in preference order. The
-// result is meant for the CycloneDX cipherSuite.tlsGroups field.
+// OpenSSL can negotiate with the named cipher suite, in preference order.
+// The result is meant for the CycloneDX cipherSuite.tlsGroups field.
 //
-// The rule follows how TLS negotiates key exchange:
-//   - TLS 1.3 suites (TLS_AES_*, TLS_CHACHA20_*, ...) carry no key exchange,
-//     so every configured group applies.
-//   - TLS 1.2 ECDHE suites use the elliptic-curve groups (RFC 8422). Hybrid
-//     and ML-KEM groups exist only in TLS 1.3.
-//   - TLS 1.2 DHE suites use the ffdhe groups (RFC 7919).
+// The rule follows OpenSSL 3.5:
+//   - TLS 1.3 suites carry no key exchange, so every configured group that
+//     OpenSSL allows in TLS 1.3 applies, including hybrid and ML-KEM groups.
+//   - TLS 1.2 ECDHE suites take the groups OpenSSL allows in TLS 1.2: the
+//     elliptic curves, but not the TLS 1.3 brainpool code points, the ffdhe
+//     groups or the ML-KEM groups.
+//   - TLS 1.2 DHE suites take nothing from the group list: OpenSSL uses DH
+//     parameters for them.
 //   - Other suites (RSA, static DH or ECDH, PSK, SRP, ...) negotiate no group.
 //
-// It returns nil when the list contains DEFAULT, because the groups DEFAULT
-// stands for depend on the OpenSSL version, when the suite is not in the
-// cipher suite table, and when no configured group applies. Groups that are
-// not in the group table are left out.
+// It returns nil unless the list is Accurate (well formed, no DEFAULT, no
+// required group outside the table), when the suite is not in the cipher
+// suite table, and when no configured group applies.
 func GroupsForCipherSuite(suiteName string, groups GroupList) []string {
-	if groups.IncludesDefault || len(groups.Groups) == 0 {
+	if !groups.Accurate() || len(groups.Groups) == 0 {
 		return nil
 	}
 	if err := loadCipherSuitesDB(); err != nil {
@@ -47,13 +48,11 @@ func GroupsForCipherSuite(suiteName string, groups GroupList) []string {
 	}
 
 	var applies func(GroupInfo) bool
-	switch strings.ToUpper(strings.TrimSpace(cs.KexAlgorithm)) {
-	case "-":
-		applies = func(GroupInfo) bool { return true }
-	case "ECDHE":
-		applies = isEllipticCurveGroup
-	case "DHE":
-		applies = isFFDHEGroup
+	switch {
+	case isTLS13Suite(cs):
+		applies = func(g GroupInfo) bool { return g.TLS13 }
+	case strings.EqualFold(strings.TrimSpace(cs.KexAlgorithm), "ECDHE"):
+		applies = func(g GroupInfo) bool { return g.TLS12 }
 	default:
 		return nil
 	}
@@ -67,15 +66,8 @@ func GroupsForCipherSuite(suiteName string, groups GroupList) []string {
 	return out
 }
 
-// isEllipticCurveGroup reports whether g is a classical elliptic-curve group
-// (IANA code points 0x0017 to 0x0021: the secp, x25519/x448 and brainpool
-// curves).
-func isEllipticCurveGroup(g GroupInfo) bool {
-	return g.Kind == GroupKindClassical && g.Codepoint >= 0x0017 && g.Codepoint <= 0x0021
-}
-
-// isFFDHEGroup reports whether g is a finite-field Diffie-Hellman group
-// (RFC 7919, IANA code points 0x0100 to 0x01FF).
-func isFFDHEGroup(g GroupInfo) bool {
-	return g.Kind == GroupKindClassical && g.Codepoint >= 0x0100 && g.Codepoint <= 0x01FF
+// isTLS13Suite reports whether the suite exists only in TLS 1.3. The
+// TLS 1.3 suites are listed with TLS 1.3 alone and no key exchange.
+func isTLS13Suite(cs *cipherSuite) bool {
+	return len(cs.TLSVersion) == 1 && cs.TLSVersion[0] == "TLS1.3"
 }
