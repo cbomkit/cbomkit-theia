@@ -115,6 +115,7 @@ func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version provc
 		// 2) Build protocol + cipher suite components (if possible)
 		versions := detectTLSVersions(f.settings)
 		suites := detectCipherSuiteNames(f.settings)
+		groups := detectGroups(f.settings)
 		// If default cipher string was detected, map expanded OpenSSL cipher names -> TLS_* and add to suites
 		if opensslNames, expanded := expandDefaultCipherString(f.settings); expanded && len(opensslNames) > 0 {
 			mapped := tls.MapOpenSSLNamesToTLS(opensslNames)
@@ -143,6 +144,14 @@ func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version provc
 		}
 		for _, tlsVersion := range versions {
 			protocolComponents, dependencies := output.TLS(tlsVersion, cipherSuites, f.path)
+			// Record the configured key-exchange groups on the cipher suites
+			// they apply to (cipherSuite.tlsGroups, CycloneDX 1.7), where the
+			// group list can be mapped accurately.
+			if version == provcdx.BOMVersion17 {
+				for i := range protocolComponents {
+					tls.AddTLSGroups(&protocolComponents[i], groups)
+				}
+			}
 			components = append(components, protocolComponents...)
 			provcdx.AddDependencies(bom, dependencies)
 		}
@@ -323,11 +332,15 @@ func expandDefaultCipherString(cfg map[string]map[string]string) ([]string, bool
 
 var defaultCipherStringRe = regexp.MustCompile(`(?i)^DEFAULT(?:@SECLEVEL=\d+)?$`)
 
+// propertySections are the sections searched, in order, for the settings
+// recorded as properties.
+var propertySections = []string{"system_default_sect", "default", "openssl_init", "req", "ca_default"}
+
 func extractRelevantProperties(cfg map[string]map[string]string) []cdx.Property {
 	properties := make([]cdx.Property, 0)
 	// collect across sections, prefer system_default_sect and default
 	keys := []string{"MinProtocol", "MaxProtocol", "CipherString", "Options", "CAfile", "CApath", "default_md"}
-	preferredSections := []string{"system_default_sect", "default", "openssl_init", "req", "ca_default"}
+	preferredSections := propertySections
 	for _, k := range keys {
 		if v, ok := getFirstKey(cfg, preferredSections, k); ok && v != "" {
 			properties = append(properties, cdx.Property{Name: "theia:openssl:" + k, Value: v})
@@ -346,6 +359,13 @@ func extractRelevantProperties(cfg map[string]map[string]string) []cdx.Property 
 		properties = append(properties, cdx.Property{Name: "theia:openssl:Groups", Value: v})
 	}
 	return properties
+}
+
+// detectGroups parses the Groups (or Curves) directive the same way
+// extractRelevantProperties finds it. An absent directive gives an empty list.
+func detectGroups(cfg map[string]map[string]string) tls.GroupList {
+	v, _ := getFirstKeyCI(cfg, propertySections, "Groups", "Curves")
+	return tls.ParseOpenSSLGroups(v)
 }
 
 // getFirstKeyCI is like getFirstKey but matches each of names case-insensitively,

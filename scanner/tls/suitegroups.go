@@ -16,7 +16,11 @@
 
 package tls
 
-import "strings"
+import (
+	"strings"
+
+	cdx "github.com/CycloneDX/cyclonedx-go"
+)
 
 // GroupsForCipherSuite returns the IANA names of the configured groups that
 // OpenSSL can negotiate with the named cipher suite, in preference order.
@@ -73,4 +77,23 @@ func GroupsForCipherSuite(suiteName string, groups GroupList) []string {
 // TLS 1.3 suites are listed with TLS 1.3 alone and no key exchange.
 func isTLS13Suite(cs *cipherSuite) bool {
 	return len(cs.TLSVersion) == 1 && cs.TLSVersion[0] == "TLS1.3"
+}
+
+// AddTLSGroups sets cipherSuites[].tlsGroups on a TLS protocol component
+// as the CycloneDX mapper emits it, using GroupsForCipherSuite for each
+// suite. Suites it maps to no group are left without tlsGroups.
+func AddTLSGroups(proto *cdx.Component, groups GroupList) {
+	if proto == nil || proto.CryptoProperties == nil || proto.CryptoProperties.ProtocolProperties == nil {
+		return
+	}
+	suites := proto.CryptoProperties.ProtocolProperties.CipherSuites
+	if suites == nil {
+		return
+	}
+	for i := range *suites {
+		cs := &(*suites)[i]
+		if names := GroupsForCipherSuite(cs.Name, groups); len(names) > 0 {
+			cs.TLSGroups = &names
+		}
+	}
 }

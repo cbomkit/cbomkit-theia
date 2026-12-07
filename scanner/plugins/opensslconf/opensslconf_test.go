@@ -17,6 +17,7 @@
 package opensslconf
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"os/exec"
@@ -298,4 +299,93 @@ Options = ServerPreference,PrioritizeChaCha
 		}
 	}
 	assert.True(t, found, "openssl.cnf component should be present after UpdateBOM")
+}
+
+// scanOpenSSLConf runs the plugin on a directory holding one openssl.cnf with
+// the given content and returns the BOM.
+func scanOpenSSLConf(t *testing.T, content string) *cdx.BOM {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(dir+"/openssl.cnf", []byte(content), 0o644))
+
+	bom := cdx.NewBOM()
+	components := make([]cdx.Component, 0)
+	bom.Components = &components
+	plugin, err := NewOpenSSLConfPlugin()
+	require.NoError(t, err)
+	require.NoError(t, plugin.UpdateBOM17(filesystem.NewPlainFilesystem(dir), bom))
+	return bom
+}
+
+// tlsGroupsBySuite collects cipherSuites[].tlsGroups from every TLS protocol
+// component, keyed by protocol version and suite name.
+func tlsGroupsBySuite(bom *cdx.BOM) map[string][]string {
+	out := map[string][]string{}
+	for _, c := range *bom.Components {
+		if c.CryptoProperties == nil || c.CryptoProperties.ProtocolProperties == nil ||
+			c.CryptoProperties.ProtocolProperties.CipherSuites == nil {
+			continue
+		}
+		pp := c.CryptoProperties.ProtocolProperties
+		for _, cs := range *pp.CipherSuites {
+			if cs.TLSGroups != nil {
+				out[pp.Version+" "+cs.Name] = *cs.TLSGroups
+			}
+		}
+	}
+	return out
+}
+
+func Test_UpdateBOM_records_tlsGroups(t *testing.T) {
+	fs := filesystem.NewPlainFilesystem("../../../testdata/openssl/dir")
+	bom := cdx.NewBOM()
+	components := make([]cdx.Component, 0)
+	bom.Components = &components
+	plugin, err := NewOpenSSLConfPlugin()
+	require.NoError(t, err)
+	require.NoError(t, plugin.UpdateBOM17(fs, bom))
+
+	// The fixture sets Groups = X25519MLKEM768:X25519:P-256 and two TLS 1.3
+	// suites. The plugin builds one protocol component per configured TLS
+	// version, each with both suites.
+	want := []string{"X25519MLKEM768", "x25519", "secp256r1"}
+	got := tlsGroupsBySuite(bom)
+	for _, version := range []string{"1.2", "1.3"} {
+		for _, suite := range []string{"TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"} {
+			assert.Equal(t, want, got[version+" "+suite], version+" "+suite)
+		}
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, cdx.NewBOMEncoder(&buf, cdx.BOMFileFormatJSON).Encode(bom))
+	assert.Contains(t, buf.String(), `"tlsGroups"`)
+	assert.Contains(t, buf.String(), `"X25519MLKEM768"`)
+}
+
+// Test_UpdateBOM_tlsGroups_follow_Groups is the reproduction from #212: two
+// configurations that differ only in Groups must give different CBOMs.
+func Test_UpdateBOM_tlsGroups_follow_Groups(t *testing.T) {
+	conf := func(groups string) string {
+		return `
+[system_default_sect]
+MinProtocol = TLSv1.3
+Ciphersuites = TLS_AES_256_GCM_SHA384
+` + groups + "\n"
+	}
+	suite := "1.3 TLS_AES_256_GCM_SHA384"
+
+	hybrid := tlsGroupsBySuite(scanOpenSSLConf(t, conf("Groups = X25519MLKEM768:X25519:prime256v1")))
+	classical := tlsGroupsBySuite(scanOpenSSLConf(t, conf("Groups = X25519:prime256v1")))
+	assert.Equal(t, []string{"X25519MLKEM768", "x25519", "secp256r1"}, hybrid[suite])
+	assert.Equal(t, []string{"x25519", "secp256r1"}, classical[suite])
+
+	// Lists that can't be mapped accurately leave tlsGroups out.
+	for _, groups := range []string{
+		"",                                   // no Groups line
+		"Groups = DEFAULT:-X25519MLKEM768",   // depends on the OpenSSL version
+		"Groups = X25519MLKEM768:p256_kyber", // unknown group, OpenSSL rejects the list
+		"Groups = X25519MLKEM768::X25519",    // syntax error
+	} {
+		assert.Empty(t, tlsGroupsBySuite(scanOpenSSLConf(t, conf(groups))), groups)
+	}
 }
