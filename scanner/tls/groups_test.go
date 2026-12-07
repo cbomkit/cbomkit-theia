@@ -128,7 +128,46 @@ func TestParseOpenSSLGroups(t *testing.T) {
 	t.Run("unknown group with ? is skipped by OpenSSL", func(t *testing.T) {
 		l := ParseOpenSSLGroups("?x25519_kyber768:x25519")
 		assert.Empty(t, l.UnknownRequired)
+		assert.Equal(t, []string{"x25519_kyber768"}, l.UnknownOptional)
 		assert.True(t, l.Accurate())
+	})
+
+	t.Run("removing an unknown group needs ?", func(t *testing.T) {
+		l := ParseOpenSSLGroups("x25519:-x25519_kyber768")
+		assert.Equal(t, []string{"x25519_kyber768"}, l.UnknownRequired)
+		assert.False(t, l.Accurate())
+
+		l = ParseOpenSSLGroups("x25519:?-x25519_kyber768")
+		assert.Empty(t, l.UnknownRequired)
+		assert.True(t, l.Accurate())
+	})
+
+	t.Run("a space after a prefix makes the name unknown", func(t *testing.T) {
+		l := ParseOpenSSLGroups("* x25519")
+		assert.Empty(t, l.SyntaxError)
+		assert.Equal(t, []string{" x25519"}, l.UnknownRequired)
+		assert.False(t, l.Accurate())
+
+		l = ParseOpenSSLGroups("? x25519:secp256r1")
+		assert.Equal(t, []string{" x25519"}, l.UnknownOptional)
+		assert.True(t, l.Accurate())
+	})
+
+	t.Run("four key shares are allowed", func(t *testing.T) {
+		l := ParseOpenSSLGroups("*x25519:*secp256r1:*secp384r1:*X25519MLKEM768:x448")
+		assert.Empty(t, l.SyntaxError)
+		assert.True(t, l.Accurate())
+
+		// A removed group no longer counts towards the limit.
+		l = ParseOpenSSLGroups("*x25519:*secp256r1:*secp384r1:*x448:-x448:*X25519MLKEM768")
+		assert.Empty(t, l.SyntaxError)
+	})
+
+	t.Run("an alias duplicate keeps the first entry's flags", func(t *testing.T) {
+		l := ParseOpenSSLGroups("?secp256r1:*P-256")
+		assert.Equal(t, []string{"secp256r1"}, names(l.Groups))
+		assert.True(t, l.Groups[0].Optional)
+		assert.False(t, l.Groups[0].KeyShare)
 	})
 
 	t.Run("syntax OpenSSL rejects", func(t *testing.T) {
@@ -137,7 +176,8 @@ func TestParseOpenSSLGroups(t *testing.T) {
 			"?DEFAULT", "-DEFAULT",
 			"x25519::P-256", "x25519:", ":x25519", "x25519/", "/x25519", "x25519 / / P-256",
 			"*", "?-",
-			"* x25519",
+			"*x25519:*secp256r1:*secp384r1:*x448:*X25519MLKEM768",
+			strings.Repeat("a", 64),
 		} {
 			l := ParseOpenSSLGroups(v)
 			assert.NotEmpty(t, l.SyntaxError, v)

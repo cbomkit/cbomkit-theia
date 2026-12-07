@@ -21,6 +21,8 @@ import "strings"
 // GroupsForCipherSuite returns the IANA names of the configured groups that
 // OpenSSL can negotiate with the named cipher suite, in preference order.
 // The result is meant for the CycloneDX cipherSuite.tlsGroups field.
+// suiteName is the IANA cipher suite name, e.g. TLS_AES_128_GCM_SHA256;
+// OpenSSL suite names are not looked up.
 //
 // The rule follows OpenSSL 3.5:
 //   - TLS 1.3 suites carry no key exchange, so every configured group that
@@ -34,7 +36,8 @@ import "strings"
 //
 // It returns nil unless the list is Accurate (well formed, no DEFAULT, no
 // required group outside the table), when the suite is not in the cipher
-// suite table, and when no configured group applies.
+// suite table, and when no configured group applies. Like Accurate, it
+// assumes a stock OpenSSL 3.5 default provider.
 func GroupsForCipherSuite(suiteName string, groups GroupList) []string {
 	if !groups.Accurate() || len(groups.Groups) == 0 {
 		return nil

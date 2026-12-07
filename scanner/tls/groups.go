@@ -57,7 +57,8 @@ type GroupInfo struct {
 	// NISTLevel is the NIST post-quantum security category of the ML-KEM
 	// part (1, 3 or 5). It is 0 for classical groups.
 	NISTLevel int
-	// TLS12 and TLS13 say in which TLS versions OpenSSL negotiates the group.
+	// TLS12 is set when OpenSSL negotiates the group in TLS 1.2 and
+	// earlier, TLS13 when it does in TLS 1.3. DTLS limits are not recorded.
 	TLS12 bool
 	TLS13 bool
 }
@@ -145,6 +146,14 @@ var groupAliases = map[string]string{
 	"P-521":      "secp521r1",
 }
 
+const (
+	// maxKeyShares is OpenSSL's limit on "*" groups (OPENSSL_CLIENT_MAX_KEY_SHARES).
+	maxKeyShares = 4
+	// maxGroupNameLength is the longest group name OpenSSL accepts
+	// (GROUP_NAME_BUFFER_LENGTH minus the terminating NUL).
+	maxGroupNameLength = 63
+)
+
 // defaultPseudoGroups are the names OpenSSL expands into a built-in list.
 var defaultPseudoGroups = []string{"DEFAULT", "DEFAULT_SUITE_B"}
 
@@ -201,16 +210,28 @@ type GroupList struct {
 	// version and are not added to Groups.
 	IncludesDefault bool
 	// UnknownRequired are names that are not in the group table and have no
-	// "?" prefix. OpenSSL's default provider rejects such a list; a
-	// third-party provider may supply the group.
+	// "?" prefix, including ones written with "-". OpenSSL's default provider
+	// rejects such a list; a third-party provider may supply the group.
 	UnknownRequired []string
+	// UnknownOptional are names that are not in the group table and have a
+	// "?" prefix. OpenSSL's default provider skips them; a third-party
+	// provider such as oqsprovider may supply and negotiate them.
+	UnknownOptional []string
 	// SyntaxError is set when OpenSSL would reject the list as malformed.
 	SyntaxError string
 }
 
-// Accurate reports whether the configured groups are exactly the groups
-// OpenSSL would use: the list is well formed, does not rely on a built-in
-// DEFAULT list, and needs no group outside the table.
+// Accurate reports whether the configured groups are exactly the groups a
+// stock OpenSSL 3.5 (or later) default provider would use: the list is well
+// formed, does not rely on a built-in DEFAULT list, and needs no group
+// outside the table.
+//
+// It cannot tell what the configuration string alone does not say. OpenSSL
+// 3.0 to 3.4 reject the "?", "*", "-" and "/" syntax and have no ML-KEM
+// groups; FIPS and no-ec2m builds drop some curves; and a loaded provider
+// can add the groups in UnknownOptional. A caller that knows the OpenSSL
+// version, FIPS state or providers should check them before relying on
+// this.
 func (l GroupList) Accurate() bool {
 	return l.SyntaxError == "" && !l.IncludesDefault && len(l.UnknownRequired) == 0
 }
@@ -235,6 +256,10 @@ func (l GroupList) HasPostQuantum() bool {
 // from the list), and the DEFAULT and DEFAULT_SUITE_B pseudo-groups, which
 // take only a "*" prefix. Lists in the older plain colon-separated form
 // parse as a single tuple. An empty value is an empty list.
+//
+// nginx's "auto" value for ssl_ecdh_curve means OpenSSL's defaults; callers
+// reading nginx configuration should treat it like DEFAULT before calling
+// this function.
 func ParseOpenSSLGroups(value string) GroupList {
 	var list GroupList
 	if strings.TrimSpace(value) == "" {
@@ -284,9 +309,9 @@ func ParseOpenSSLGroups(value string) GroupList {
 				fail("prefix without a group name in %q", element)
 				continue
 			}
-			if name != strings.TrimSpace(name) {
-				fail("space after a prefix in %q", element)
-				name = strings.TrimSpace(name)
+			if len(name) > maxGroupNameLength {
+				fail("group name longer than %d characters in %q", maxGroupNameLength, element)
+				continue
 			}
 
 			if isDefaultPseudoGroup(name) {
@@ -304,12 +329,16 @@ func ParseOpenSSLGroups(value string) GroupList {
 				KeyShare:   keyShare,
 				Optional:   optional,
 			}
-			if info, ok := LookupGroup(name); ok {
+			// OpenSSL looks the name up as written after the prefixes, so a
+			// space there makes it an unknown name.
+			if info, ok := groupsByLowerName[strings.ToLower(name)]; ok {
 				entry.GroupInfo = info
 				entry.Known = true
 			} else {
 				entry.GroupInfo = GroupInfo{Name: name, Kind: GroupKindUnknown}
-				if !optional && !remove {
+				if optional {
+					list.UnknownOptional = append(list.UnknownOptional, name)
+				} else {
 					list.UnknownRequired = append(list.UnknownRequired, name)
 				}
 			}
@@ -335,6 +364,16 @@ func ParseOpenSSLGroups(value string) GroupList {
 			seen[key] = true
 			list.Groups = append(list.Groups, entry)
 		}
+	}
+	// OpenSSL checks the key share limit after removals, on the final list.
+	keyShares := 0
+	for _, g := range list.Groups {
+		if g.KeyShare && g.Known {
+			keyShares++
+		}
+	}
+	if keyShares > maxKeyShares {
+		fail("more than %d key shares", maxKeyShares)
 	}
 	return list
 }
