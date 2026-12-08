@@ -22,10 +22,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
+	goerrors "errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	scannererrors "github.com/cbomkit/cbomkit-theia/scanner/errors"
 	"github.com/cbomkit/cbomkit-theia/scanner/key"
 
 	"github.com/google/uuid"
@@ -305,13 +307,23 @@ func GenerateCdxComponents(block *pem.Block) ([]cdx.Component, error) {
 	switch BlockType(block.Type) {
 	case BlockTypePrivateKey:
 		rawKey, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err == nil {
+			components, keyErr := key.GenerateCdxComponents([]any{rawKey})
+			if !goerrors.Is(keyErr, scannererrors.ErrUnknownKeyAlgorithm) {
+				return components, keyErr
+			}
+		}
+		// crypto/x509 does not know every algorithm (e.g., ML-DSA before Go 1.27), so check the OID in the key
+		if component, pqcErr := key.GenerateCdxComponentFromPKCS8PrivateKey(block.Bytes); pqcErr == nil {
+			return []cdx.Component{*component}, nil
+		}
 		if err != nil {
 			if looksLikeEncryptedPKCS8(block.Bytes) {
 				return pkcs8EncryptionComponents(block.Bytes), nil
 			}
 			return []cdx.Component{}, err
 		}
-		return key.GenerateCdxComponents([]any{rawKey})
+		return []cdx.Component{}, scannererrors.ErrUnknownKeyAlgorithm
 	case BlockTypeEncryptedPrivateKey:
 		return pkcs8EncryptionComponents(block.Bytes), nil
 	case BlockTypeECPrivateKey:
@@ -334,10 +346,20 @@ func GenerateCdxComponents(block *pem.Block) ([]cdx.Component, error) {
 		return key.GenerateCdxComponents([]any{rawKey, &rawKey.PublicKey})
 	case BlockTypePublicKey:
 		rawKey, err := x509.ParsePKIXPublicKey(block.Bytes)
+		if err == nil {
+			components, keyErr := key.GenerateCdxComponents([]any{rawKey})
+			if !goerrors.Is(keyErr, scannererrors.ErrUnknownKeyAlgorithm) {
+				return components, keyErr
+			}
+		}
+		// crypto/x509 does not know every algorithm (e.g., ML-DSA before Go 1.27), so check the OID in the key
+		if component, pqcErr := key.GenerateCdxComponentFromPKIXPublicKey(block.Bytes); pqcErr == nil {
+			return []cdx.Component{*component}, nil
+		}
 		if err != nil {
 			return []cdx.Component{}, err
 		}
-		return key.GenerateCdxComponents([]any{rawKey})
+		return []cdx.Component{}, scannererrors.ErrUnknownKeyAlgorithm
 	case BlockTypeRSAPublicKey:
 		rawKey, err := x509.ParsePKCS1PublicKey(block.Bytes)
 		if err != nil {

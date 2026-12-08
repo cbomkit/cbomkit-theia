@@ -23,6 +23,8 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/pem"
+	"os"
+	"path/filepath"
 	"testing"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
@@ -559,5 +561,61 @@ func TestGenerateCdxComponentsUnencryptedMalformedPKCS8KeyStillErrors(t *testing
 	}
 
 	_, err := GenerateCdxComponents(block)
+	assert.Error(t, err)
+}
+
+// Post-quantum keys that crypto/x509 cannot parse yet must still be named in the CBOM,
+// not dropped or recorded as an unnamed secret. The keys are the examples from RFC 9881 (ML-DSA),
+// RFC 9935 (ML-KEM) and RFC 9909 (SLH-DSA).
+func TestGenerateCdxComponentsPostQuantumKeys(t *testing.T) {
+	tests := []struct {
+		file     string
+		wantName string
+		wantOID  string
+		wantType cdx.RelatedCryptoMaterialType
+	}{
+		{file: "mlkem768_public.pem", wantName: "ML-KEM-768", wantOID: "2.16.840.1.101.3.4.4.2", wantType: cdx.RelatedCryptoMaterialTypePublicKey},
+		{file: "mlkem768_seed_private.pem", wantName: "ML-KEM-768", wantOID: "2.16.840.1.101.3.4.4.2", wantType: cdx.RelatedCryptoMaterialTypePrivateKey},
+		{file: "mldsa65_public.pem", wantName: "ML-DSA-65", wantOID: "2.16.840.1.101.3.4.3.18", wantType: cdx.RelatedCryptoMaterialTypePublicKey},
+		{file: "mldsa44_both_private.pem", wantName: "ML-DSA-44", wantOID: "2.16.840.1.101.3.4.3.17", wantType: cdx.RelatedCryptoMaterialTypePrivateKey},
+		{file: "slhdsa_sha2_128s_public.pem", wantName: "SLH-DSA-SHA2-128s", wantOID: "2.16.840.1.101.3.4.3.20", wantType: cdx.RelatedCryptoMaterialTypePublicKey},
+		{file: "slhdsa_sha2_128s_private.pem", wantName: "SLH-DSA-SHA2-128s", wantOID: "2.16.840.1.101.3.4.3.20", wantType: cdx.RelatedCryptoMaterialTypePrivateKey},
+	}
+	for _, tt := range tests {
+		t.Run(tt.file, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("../../testdata/pqc_key/dir", tt.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			block, _ := pem.Decode(raw)
+			if block == nil {
+				t.Fatalf("no PEM block in %s", tt.file)
+			}
+
+			components, err := GenerateCdxComponents(block)
+			if err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+			assert.Len(t, components, 1)
+			assert.Equal(t, tt.wantName, components[0].Name)
+			assert.Equal(t, tt.wantOID, components[0].CryptoProperties.OID)
+			assert.Equal(t, tt.wantType, components[0].CryptoProperties.RelatedCryptoMaterialProperties.Type)
+		})
+	}
+}
+
+func TestGenerateCdxComponentsPostQuantumPublicKeyOfWrongSizeStillErrors(t *testing.T) {
+	der, err := asn1.Marshal(struct {
+		Algorithm pkix.AlgorithmIdentifier
+		PublicKey asn1.BitString
+	}{
+		Algorithm: pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 2}},
+		PublicKey: asn1.BitString{Bytes: make([]byte, 100), BitLength: 800},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = GenerateCdxComponents(&pem.Block{Type: string(BlockTypePublicKey), Bytes: der})
 	assert.Error(t, err)
 }
