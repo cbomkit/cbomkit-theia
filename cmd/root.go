@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/cbomkit/cbomkit-theia/scanner"
+	"github.com/cbomkit/cbomkit-theia/scanner/plugins/certificates"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/spf13/cobra"
@@ -122,6 +123,9 @@ func init() {
 		PersistentFlags().
 		StringSliceVar(&ignorePatterns, "ignore", []string{}, "file path patterns to ignore during scanning (glob syntax, e.g. 'testdata/,*.tmp')")
 
+	// add OS trust store scan flag
+	rootCmd.PersistentFlags().Bool("exclude-os-trust-store", false, "skip the CA certificates of the base OS image's trust store (/etc/ssl/certs, /usr/share/ca-certificates, etc.). Note: CAs added to /usr/local/share/ca-certificates are NOT ignored")
+
 	// add log level flag
 	rootCmd.
 		PersistentFlags().
@@ -140,8 +144,9 @@ func init() {
 // and viper.WriteConfig would save its value into the config file.
 func bindPersistentFlags() error {
 	for key, flag := range map[string]string{
-		"plugins":   "plugins",
-		"log_level": "log-level",
+		"plugins":                            "plugins",
+		"log_level":                          "log-level",
+		certificates.ExcludesOsTrustStoreKey: "exclude-os-trust-store",
 	} {
 		if err := viper.BindPFlag(key, rootCmd.PersistentFlags().Lookup(flag)); err != nil {
 			return err
@@ -174,10 +179,11 @@ func initConfig() {
 	// Share the built-in defaults between runtime lookup and first-run creation.
 	allPlugins := scanner.GetAllPluginNames()
 	defaults := map[string]any{
-		"docker_host": "unix:///var/run/docker.sock",
-		"plugins":     allPlugins,
-		"ignore":      []string{},
-		"log_level":   "info",
+		"docker_host":                        "unix:///var/run/docker.sock",
+		"plugins":                            allPlugins,
+		"ignore":                             []string{},
+		"log_level":                          "info",
+		certificates.ExcludesOsTrustStoreKey: false,
 	}
 	for key, value := range defaults {
 		viper.SetDefault(key, value)
