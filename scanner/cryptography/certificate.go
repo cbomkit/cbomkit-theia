@@ -29,4 +29,5 @@ type Certificate struct {
 	Signature    Algorithm
 	KeyAlgorithm Algorithm
 	PublicKey    Key
+	Checksum     [32]byte
 }
