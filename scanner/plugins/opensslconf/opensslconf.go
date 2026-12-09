@@ -48,8 +48,16 @@ func (*Plugin) GetExplanation() string {
 
 func (*Plugin) GetType() plugins.PluginType { return plugins.PluginTypeAppend }
 
-// UpdateBOM walks the filesystem, finds openssl.cnf files and adds a file component per config
-func (p *Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
+func (p *Plugin) UpdateBOM16(fs filesystem.Filesystem, bom *cdx.BOM) error {
+	return p.updateBOM(fs, bom)
+}
+
+func (p *Plugin) UpdateBOM17(fs filesystem.Filesystem, bom *cdx.BOM) error {
+	return p.updateBOM(fs, bom)
+}
+
+// updateBOM walks the filesystem and adds components for the OpenSSL configuration files it finds.
+func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 	found := make([]configFinding, 0)
 	if err := fs.WalkDir(func(path string) error {
 		if isOpenSSLConf(path) {

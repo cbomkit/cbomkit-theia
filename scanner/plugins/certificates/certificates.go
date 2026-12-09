@@ -56,8 +56,16 @@ func NewCertificatePlugin() (plugins.Plugin, error) {
 	return &Plugin{}, nil
 }
 
-// UpdateBOM Add the found certificates to the slice of components
-func (*Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
+func (plugin *Plugin) UpdateBOM16(fs filesystem.Filesystem, bom *cdx.BOM) error {
+	return plugin.updateBOM(fs, bom)
+}
+
+func (plugin *Plugin) UpdateBOM17(fs filesystem.Filesystem, bom *cdx.BOM) error {
+	return plugin.updateBOM(fs, bom)
+}
+
+// updateBOM adds the certificates found in the filesystem.
+func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 	var certificates []*x509.CertificateWithMetadata
 
 	// Set GODEBUG to allow negative serial numbers (see https://github.com/golang/go/commit/db13584baedce4909915cb4631555f6dbd7b8c38)

@@ -17,8 +17,13 @@
 package cyclonedx
 
 import (
+	"encoding/json"
 	"os"
+	"strings"
 	"testing"
+
+	cdx "github.com/CycloneDX/cyclonedx-go"
+	"github.com/stretchr/testify/require"
 )
 
 var testfileFolder = "./testfiles"
@@ -41,6 +46,85 @@ func TestParseBOM(t *testing.T) {
 			if (err != nil) != test.err {
 				t.Fatalf("Failed to parse %v", test.in)
 			}
+		})
+	}
+}
+
+func TestNewBOMWithMetadata(t *testing.T) {
+	// Verify that both supported versions produce matching schema identifiers.
+	cases := []struct {
+		version BOMVersion
+		want    cdx.SpecVersion
+		schema  string
+		xmlns   string
+	}{
+		{
+			version: BOMVersion16,
+			want:    cdx.SpecVersion1_6,
+			schema:  "http://cyclonedx.org/schema/bom-1.6.schema.json",
+			xmlns:   "http://cyclonedx.org/schema/bom/1.6",
+		},
+		{
+			version: BOMVersion17,
+			want:    cdx.SpecVersion1_7,
+			schema:  "http://cyclonedx.org/schema/bom-1.7.schema.json",
+			xmlns:   "http://cyclonedx.org/schema/bom/1.7",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.version), func(t *testing.T) {
+			bom, err := NewBOMWithMetadata(tc.version)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, bom.SpecVersion)
+			require.Equal(t, tc.schema, bom.JSONSchema)
+			require.Equal(t, tc.xmlns, bom.XMLNS)
+			require.Equal(t, 1, bom.Version)
+		})
+	}
+
+	// Reject versions for which Theia has no plugin entry point.
+	t.Run("unsupported", func(t *testing.T) {
+		bom, err := NewBOMWithMetadata(BOMVersion("1.8"))
+		require.ErrorContains(t, err, `unsupported CycloneDX specVersion "1.8"`)
+		require.Nil(t, bom)
+	})
+}
+
+func TestParseBOMVersion(t *testing.T) {
+	// Exercise supported, older, future, and missing versions at the input boundary.
+	cases := []struct {
+		name    string
+		version string
+		want    cdx.SpecVersion
+		wantErr string
+	}{
+		{name: "1.6", version: "1.6", want: cdx.SpecVersion1_6},
+		{name: "1.7", version: "1.7", want: cdx.SpecVersion1_7},
+		{name: "older", version: "1.5", wantErr: `unsupported CycloneDX specVersion "1.5"`},
+		{name: "future", version: "1.8", wantErr: `unsupported CycloneDX specVersion "1.8"`},
+		{name: "missing", wantErr: "missing specVersion"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Include a revision to check that it is decoded separately from specVersion.
+			input := struct {
+				Format      string `json:"bomFormat"`
+				SpecVersion string `json:"specVersion,omitempty"`
+				Revision    int    `json:"version"`
+			}{Format: cdx.BOMFormat, SpecVersion: tc.version, Revision: 4}
+			data, err := json.Marshal(input)
+			require.NoError(t, err)
+
+			// Verify the decoded model or the diagnostic listing Theia's supported versions.
+			bom, err := ParseBOM(strings.NewReader(string(data)))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.ErrorContains(t, err, "supported versions: 1.6, 1.7")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, bom.SpecVersion)
+			require.Equal(t, 4, bom.Version)
 		})
 	}
 }

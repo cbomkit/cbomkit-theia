@@ -17,22 +17,58 @@
 package cyclonedx
 
 import (
-	"bytes"
-	cdx "github.com/CycloneDX/cyclonedx-go"
-	"github.com/google/uuid"
-	log "github.com/sirupsen/logrus"
+	"encoding/json"
+	"fmt"
 	"io"
 	"slices"
 	"time"
+
+	cdx "github.com/CycloneDX/cyclonedx-go"
+	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 )
 
-func NewBOMWithMetadata() *cdx.BOM {
-	bom := cdx.NewBOM()
-	bom.Metadata = &cdx.Metadata{
-		Timestamp: time.Now().Format(time.RFC3339),
+// BOMVersion identifies the CycloneDX versions Theia supports for creating and enriching BOMs.
+type BOMVersion string
+
+const (
+	BOMVersion16 BOMVersion = "1.6"
+	BOMVersion17 BOMVersion = "1.7"
+)
+
+func (version BOMVersion) specVersion() (cdx.SpecVersion, error) {
+	// Map the selected version to the SDK's specification version.
+	switch version {
+	case BOMVersion16:
+		return cdx.SpecVersion1_6, nil
+	case BOMVersion17:
+		return cdx.SpecVersion1_7, nil
+	case "":
+		return 0, fmt.Errorf("CycloneDX BOM is missing specVersion (supported versions: %s, %s)", BOMVersion16, BOMVersion17)
 	}
-	bom.SerialNumber = "urn:uuid:" + uuid.New().String()
-	return bom
+	return 0, fmt.Errorf("unsupported CycloneDX specVersion %q (supported versions: %s, %s)", version, BOMVersion16, BOMVersion17)
+}
+
+// NewBOMWithMetadata creates a fresh BOM for the requested CycloneDX version.
+func NewBOMWithMetadata(version BOMVersion) (*cdx.BOM, error) {
+	// Resolve the version before constructing the BOM header.
+	specVersion, err := version.specVersion()
+	if err != nil {
+		return nil, err
+	}
+
+	// Initialize the schema identifiers and metadata for the selected version.
+	return &cdx.BOM{
+		JSONSchema:   "http://cyclonedx.org/schema/bom-" + string(version) + ".schema.json",
+		XMLNS:        "http://cyclonedx.org/schema/bom/" + string(version),
+		BOMFormat:    cdx.BOMFormat,
+		SpecVersion:  specVersion,
+		Version:      1,
+		SerialNumber: "urn:uuid:" + uuid.New().String(),
+		Metadata: &cdx.Metadata{
+			Timestamp: time.Now().Format(time.RFC3339),
+		},
+	}, nil
 }
 
 // WriteBOM Write bom to the file
@@ -69,21 +105,30 @@ func AddDependencies(bom *cdx.BOM, dependencyMap map[cdx.BOMReference][]string) 
 	}
 }
 
-// ParseBOM Parse a CycloneDX BOM from a path using the schema under schemaPath
+// ParseBOM decodes a CycloneDX JSON BOM with a supported specification version.
 func ParseBOM(bomReader io.Reader) (*cdx.BOM, error) {
+	// Read the whole document so malformed JSON after the BOM is rejected.
 	bomBytes, err := io.ReadAll(bomReader)
 	if err != nil {
 		return new(cdx.BOM), err
 	}
-	// Decode BOM from JSON
-	log.Debug("Decoding BOM from JSON to GO object")
-	bom := new(cdx.BOM)
-	decoder := cdx.NewBOMDecoder(bytes.NewReader(bomBytes), cdx.BOMFileFormatJSON)
-	err = decoder.Decode(bom)
+
+	// Decode the raw version alongside the SDK model so unsupported versions can be reported by name.
+	var input struct {
+		cdx.BOM
+		SpecVersion BOMVersion `json:"specVersion"`
+	}
+	log.Debug("Decoding CycloneDX BOM from JSON")
+	if err := json.Unmarshal(bomBytes, &input); err != nil {
+		return new(cdx.BOM), err
+	}
+
+	// Populate the SDK version only after confirming Theia supports it.
+	input.BOM.SpecVersion, err = input.SpecVersion.specVersion()
 	if err != nil {
 		return new(cdx.BOM), err
 	}
-	return bom, nil
+	return &input.BOM, nil
 }
 
 func dependencyMapToStructSlice(dependencyMap map[cdx.BOMReference][]string) []cdx.Dependency {

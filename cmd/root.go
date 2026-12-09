@@ -39,8 +39,9 @@ var logLevel string
 
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
-	Use:   "cbomkit-theia",
-	Short: "CBOMkit-theia analyzes cryptographic assets in a container image or directory",
+	Use:           "cbomkit-theia",
+	Short:         "CBOMkit-theia analyzes cryptographic assets in a container image or directory",
+	SilenceErrors: true,
 	Long: `
  ██████╗██████╗  ██████╗ ███╗   ███╗██╗  ██╗██╗████████╗████████╗██╗  ██╗███████╗██╗ █████╗ 
 ██╔════╝██╔══██╗██╔═══██╗████╗ ████║██║ ██╔╝██║╚══██╔══╝╚══██╔══╝██║  ██║██╔════╝██║██╔══██╗
@@ -74,7 +75,7 @@ Supported image/filesystem sources:
 - image from singularity
 
 Supported BOM formats (input & output):
-- CycloneDXv1.6
+- CycloneDX JSON 1.6 and 1.7
 
 Examples:
 cbomkit-theia dir my/cool/directory
@@ -82,11 +83,17 @@ cbomkit-theia image nginx` +
 		"\n\n" + getPluginExplanations(),
 }
 
-// Execute adds all child commands to the root command and sets flags appropriately.
-// This is called by main.main(). It only needs to happen once to the rootCmd.
+// Execute runs the selected command and reports any failure through Logrus.
 func Execute() {
-	err := rootCmd.Execute()
-	if err != nil {
+	if command, err := rootCmd.ExecuteC(); err != nil {
+		// Fall back to the CLI name if Cobra could not identify a command.
+		commandName := rootCmd.Name()
+		if command != nil {
+			commandName = command.Name()
+		}
+
+		// Report the failure once at the CLI boundary.
+		log.WithField("command", commandName).Error(err)
 		os.Exit(1)
 	}
 }

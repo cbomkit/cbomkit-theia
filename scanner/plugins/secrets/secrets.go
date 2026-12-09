@@ -71,7 +71,15 @@ type findingWithMetadata struct {
 	raw []byte
 }
 
-func (*Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
+func (plugin *Plugin) UpdateBOM16(fs filesystem.Filesystem, bom *cdx.BOM) error {
+	return plugin.updateBOM(fs, bom)
+}
+
+func (plugin *Plugin) UpdateBOM17(fs filesystem.Filesystem, bom *cdx.BOM) error {
+	return plugin.updateBOM(fs, bom)
+}
+
+func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 	detector, err := newSecretsDetector()
 	if err != nil {
 		return err

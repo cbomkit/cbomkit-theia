@@ -60,7 +60,7 @@ func TestConfiguredFileSizeSurvivesGitleaksInitialization(t *testing.T) {
 
 	components := []cdx.Component{}
 	bom := &cdx.BOM{Components: &components}
-	if err := (&Plugin{}).UpdateBOM(filesystem.NewPlainFilesystem(dir), bom); err != nil {
+	if err := (&Plugin{}).UpdateBOM17(filesystem.NewPlainFilesystem(dir), bom); err != nil {
 		t.Fatal(err)
 	}
 	assert.NotEmpty(t, components, "secret in a file above the default 1 MB limit should be detected")
@@ -92,7 +92,7 @@ func TestUpdateBOMScansNodeModulesUnlessIgnored(t *testing.T) {
 		bom := cdx.NewBOM()
 		components := []cdx.Component{}
 		bom.Components = &components
-		if err := (&Plugin{}).UpdateBOM(fs, bom); err != nil {
+		if err := (&Plugin{}).UpdateBOM17(fs, bom); err != nil {
 			t.Fatal(err)
 		}
 		found := make(map[string]bool)
@@ -241,7 +241,7 @@ func scanFiles(t *testing.T, files map[string]string) []cdx.Component {
 	}
 	components := []cdx.Component{}
 	bom := &cdx.BOM{Components: &components}
-	require.NoError(t, (&Plugin{}).UpdateBOM(filesystem.NewPlainFilesystem(root), bom))
+	require.NoError(t, (&Plugin{}).UpdateBOM17(filesystem.NewPlainFilesystem(root), bom))
 	return *bom.Components
 }
 

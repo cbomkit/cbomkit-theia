@@ -134,7 +134,7 @@ func Test_UpdateBOM_adds_component(t *testing.T) {
 
 	plugin, err := NewOpenSSLConfPlugin()
 	assert.NoError(t, err)
-	assert.NoError(t, plugin.UpdateBOM(fs, bom))
+	assert.NoError(t, plugin.UpdateBOM17(fs, bom))
 
 	assert.NotNil(t, bom.Components)
 	assert.GreaterOrEqual(t, len(*bom.Components), 1)
@@ -214,7 +214,7 @@ Options = ServerPreference,PrioritizeChaCha
 	fs := filesystem.NewPlainFilesystem(dir)
 	plugin, err := NewOpenSSLConfPlugin()
 	assert.NoError(t, err)
-	assert.NoError(t, plugin.UpdateBOM(fs, bom))
+	assert.NoError(t, plugin.UpdateBOM17(fs, bom))
 
 	err = cdx.NewBOMEncoder(os.Stdout, cdx.BOMFileFormatJSON).SetPretty(true).Encode(bom)
 	if err != nil {

@@ -346,7 +346,7 @@ func TestCertificateParseFailureWarnsAndContinues(t *testing.T) {
 
 	// The parser warning should identify the rejected file and explain why it was skipped.
 	bom := cdx.NewBOM()
-	require.NoError(t, (&Plugin{}).UpdateBOM(filesystem.NewPlainFilesystem(dir), bom))
+	require.NoError(t, (&Plugin{}).UpdateBOM17(filesystem.NewPlainFilesystem(dir), bom))
 	var warnings []*log.Entry
 	for _, entry := range hook.AllEntries() {
 		if entry.Level == log.WarnLevel {
@@ -403,7 +403,7 @@ func TestIssue256_PEMBundleKeepsReadableCertificates(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(dir, testCase.path), bytes.Join(testCase.blocks, nil), 0o600))
 			hook.Reset()
 			bom := cdx.NewBOM()
-			require.NoError(t, (&Plugin{}).UpdateBOM(filesystem.NewPlainFilesystem(dir), bom))
+			require.NoError(t, (&Plugin{}).UpdateBOM17(filesystem.NewPlainFilesystem(dir), bom))
 
 			// Check that the surviving certificate is attributed to the bundle.
 			var certificateLocations, wantLocations []string
@@ -481,7 +481,7 @@ func TestIssue256_PKCS7BundleKeepsReadableCertificates(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(dir, path), testCase.data, 0o600))
 			hook.Reset()
 			bom := cdx.NewBOM()
-			require.NoError(t, (&Plugin{}).UpdateBOM(filesystem.NewPlainFilesystem(dir), bom))
+			require.NoError(t, (&Plugin{}).UpdateBOM17(filesystem.NewPlainFilesystem(dir), bom))
 
 			// Check how many certificates survived and where the BOM says they were found.
 			var certificateCount int
