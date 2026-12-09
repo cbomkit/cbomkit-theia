@@ -148,8 +148,8 @@ func TestConfigFile_SubsetOfPluginsRespected(t *testing.T) {
 func TestConfigFile_InvalidPluginsRemoved(t *testing.T) {
 	configDir := setupTest(t)
 
-	// Config has a mix of valid and invalid plugin names
-	writeConfigFile(t, configDir, []string{"certificates", "nonexistent_plugin", "secrets"})
+	// Simulate an existing config that still lists the removed CA plugin.
+	writeConfigFile(t, configDir, []string{"certificates", "problematicca", "secrets"})
 
 	runInitConfigWithDir(t, configDir)
 
@@ -163,7 +163,7 @@ func TestConfigFile_InvalidPluginsRemoved(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Contains(t, string(configContent), "certificates")
 	assert.Contains(t, string(configContent), "secrets")
-	assert.NotContains(t, string(configContent), "nonexistent_plugin")
+	assert.NotContains(t, string(configContent), "problematicca")
 }
 
 func TestConfigFile_SinglePluginRespected(t *testing.T) {
