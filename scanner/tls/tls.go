@@ -228,9 +228,8 @@ func describeAlgorithm(name string) cryptography.Algorithm {
 	upper := strings.ToUpper(name)
 	algorithm := lookupTLSAlgorithm(upper)
 
-	// Keep the display and basic fields currently emitted by the TLS mapper.
+	// Derive the display name and fill in properties from the cipher-suite label.
 	algorithm.Name = normalizedAlgoName(upper)
-	algorithm.Primitive = ""
 	algorithm.ParameterSet = ""
 	algorithm.OID = ""
 	switch {
@@ -241,7 +240,7 @@ func describeAlgorithm(name string) cryptography.Algorithm {
 		} else if strings.Contains(upper, "CBC") {
 			algorithm.Mode = cryptography.CBC
 		}
-	case strings.HasPrefix(upper, "SHA"):
+	case strings.HasPrefix(upper, "SHA") && (algorithm.Primitive == "" || algorithm.Primitive == cryptography.Hash):
 		algorithm.Primitive = cryptography.Hash
 		if i := strings.IndexAny(upper, "0123456789"); i != -1 {
 			algorithm.ParameterSet = upper[i:]

@@ -34,14 +34,7 @@ func (m Mapper) TLS(tlsVersion string, suites []cryptography.CipherSuite, path s
 	for _, suite := range suites {
 		algorithms := make([]cdx.BOMReference, 0, len(suite.Algorithms))
 		for _, finding := range suite.Algorithms {
-			// Preserve the existing TLS fields while collecting richer detector metadata.
-			algorithm := finding.Algorithm
-			algorithm.Functions = nil
-			algorithm.Padding = ""
-			if algorithm.Family != cryptography.FamilyAES || (algorithm.Mode != cryptography.CBC && algorithm.Mode != cryptography.GCM) {
-				algorithm.Mode = ""
-			}
-			component := m.algorithmComponent(algorithm, evidence)
+			component := m.algorithmComponent(finding.Algorithm, evidence)
 			ref := cdx.BOMReference(component.BOMRef)
 			algorithms = append(algorithms, ref)
 			refs = append(refs, ref)
