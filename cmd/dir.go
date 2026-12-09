@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
 	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
 	"github.com/cbomkit/cbomkit-theia/scanner"
 	"github.com/spf13/cobra"
@@ -43,6 +44,11 @@ cbomkit-theia dir my/cool/directory
 		// Argument validation has passed, so scan failures only need a diagnostic.
 		cmd.SilenceUsage = true
 
+		version, err := requestedBOMVersion(cmd)
+		if err != nil {
+			return err
+		}
+
 		// Provide the filtered directory and BOM input to the scanner.
 		container := dig.New()
 
@@ -57,6 +63,11 @@ cbomkit-theia dir my/cool/directory
 		if err := container.Provide(func() string {
 			return bomFilePath
 		}, dig.Name("bomFilePath")); err != nil {
+			return err
+		}
+		if err := container.Provide(func() cyclonedx.BOMVersion {
+			return version
+		}); err != nil {
 			return err
 		}
 

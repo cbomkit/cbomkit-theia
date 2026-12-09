@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
 	"github.com/cbomkit/cbomkit-theia/scanner"
 	log "github.com/sirupsen/logrus"
 
@@ -119,6 +120,10 @@ func init() {
 		return
 	}
 
+	// An explicit version selects a new BOM or checks the submitted BOM's version.
+	rootCmd.PersistentFlags().String("spec-version", string(cyclonedx.BOMVersion17),
+		"CycloneDX specification version (1.6 or 1.7). Must match the input version when used with --bom")
+
 	// add plugins
 	rootCmd.
 		PersistentFlags().
@@ -138,6 +143,28 @@ func init() {
 		log.Error(err)
 		return
 	}
+}
+
+func requestedBOMVersion(cmd *cobra.Command) (cyclonedx.BOMVersion, error) {
+	// Leave the version unspecified unless the user supplied the flag.
+	flags := cmd.Flags()
+	if !flags.Changed("spec-version") {
+		return "", nil
+	}
+
+	// Reject invalid values before opening the scan source.
+	value, err := flags.GetString("spec-version")
+	if err != nil {
+		return "", err
+	}
+	if value == "" {
+		return "", errors.New("invalid --spec-version: a version is required")
+	}
+	version, err := cyclonedx.ParseBOMVersion(value)
+	if err != nil {
+		return "", fmt.Errorf("invalid --spec-version: %w", err)
+	}
+	return version, nil
 }
 
 // bindPersistentFlags binds the persistent flags whose value overrides the

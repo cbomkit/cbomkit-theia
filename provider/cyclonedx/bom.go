@@ -36,6 +36,15 @@ const (
 	BOMVersion17 BOMVersion = "1.7"
 )
 
+// ParseBOMVersion checks a requested version against the supported CycloneDX versions.
+func ParseBOMVersion(value string) (BOMVersion, error) {
+	version := BOMVersion(value)
+	if _, err := version.specVersion(); err != nil {
+		return "", err
+	}
+	return version, nil
+}
+
 func (version BOMVersion) specVersion() (cdx.SpecVersion, error) {
 	// Map the selected version to the SDK's specification version.
 	switch version {

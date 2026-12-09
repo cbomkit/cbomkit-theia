@@ -287,7 +287,7 @@ func TestEnrichmentPreservesLegacyToolsAndOriginalJSON(t *testing.T) {
 
 	// Verify that enrichment updates the revision and appends a legacy tool entry.
 	var output bytes.Buffer
-	require.NoError(t, runScan(input, cyclonedx.BOMVersion17, filesystem.NewPlainFilesystem(root), &output))
+	require.NoError(t, runScan(input, "", filesystem.NewPlainFilesystem(root), &output))
 	var result struct {
 		SpecVersion string            `json:"specVersion"`
 		Version     int               `json:"version"`
@@ -333,7 +333,7 @@ func TestEnrichmentWritesJavaRestrictionProperties(t *testing.T) {
 
 			// Properties added to an existing component must persist in the output.
 			var output bytes.Buffer
-			require.NoError(t, runScan(input, cyclonedx.BOMVersion17, fs, &output))
+			require.NoError(t, runScan(input, "", fs, &output))
 			bom, err := cyclonedx.ParseBOM(&output)
 			require.NoError(t, err)
 			algorithm := (*bom.Components)[0]

@@ -27,6 +27,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
 	"github.com/cbomkit/cbomkit-theia/provider/docker"
 	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
 	"github.com/cbomkit/cbomkit-theia/scanner"
@@ -75,6 +76,11 @@ cbomkit-theia image nginx`,
 		// Argument validation has passed, so scan failures only need a diagnostic.
 		cmd.SilenceUsage = true
 
+		version, err := requestedBOMVersion(cmd)
+		if err != nil {
+			return err
+		}
+
 		// Resolve the image before creating its scan filesystem.
 		image, err := docker.GetImage(args[0])
 		if err != nil {
@@ -82,13 +88,13 @@ cbomkit-theia image nginx`,
 		}
 
 		// Return scan errors to Cobra so the command exits unsuccessfully.
-		return prepareImageAndRun(image)
+		return prepareImageAndRun(image, version)
 	},
 }
 
 // This function basically extracts all information that is still missing,
 // such as the BOM and the schema and runs a scan on the image top layer
-func prepareImageAndRun(image docker.ActiveImage) error {
+func prepareImageAndRun(image docker.ActiveImage, version cyclonedx.BOMVersion) error {
 	defer image.TearDown()
 	container := dig.New()
 
@@ -103,6 +109,11 @@ func prepareImageAndRun(image docker.ActiveImage) error {
 	if err := container.Provide(func() string {
 		return bomFilePath
 	}, dig.Name("bomFilePath")); err != nil {
+		return err
+	}
+	if err := container.Provide(func() cyclonedx.BOMVersion {
+		return version
+	}); err != nil {
 		return err
 	}
 

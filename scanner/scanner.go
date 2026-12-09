@@ -40,10 +40,11 @@ var Version = "edge"
 
 type ParameterStruct struct {
 	dig.In
-	Fs          filesystem.Filesystem
-	Target      io.Writer
-	BomFilePath string                 `name:"bomFilePath"`
-	Plugins     []pluginpackage.Plugin `group:"plugins"`
+	Fs                  filesystem.Filesystem
+	Target              io.Writer
+	BomFilePath         string                 `name:"bomFilePath"`
+	RequestedBOMVersion cyclonedx.BOMVersion   `optional:"true"`
+	Plugins             []pluginpackage.Plugin `group:"plugins"`
 }
 
 func GetAllPluginNames() []string {
@@ -78,17 +79,20 @@ func getPluginConstructorsFromNames(names []string) ([]pluginpackage.PluginConst
 
 // RunScan High-level function to do most heavy lifting for scanning a filesystem with a BOM.
 func RunScan(params ParameterStruct) error {
-	return runScan(params.BomFilePath, cyclonedx.BOMVersion17, params.Fs, params.Target)
+	return runScan(params.BomFilePath, params.RequestedBOMVersion, params.Fs, params.Target)
 }
 
-func runScan(bomFilePath string, newBOMVersion cyclonedx.BOMVersion, fs filesystem.Filesystem, target io.Writer) error {
+func runScan(bomFilePath string, requestedVersion cyclonedx.BOMVersion, fs filesystem.Filesystem, target io.Writer) error {
 	// Select the version from the submitted or freshly created BOM before initializing plugins.
-	document, err := loadBOM(bomFilePath, newBOMVersion)
+	document, err := loadBOM(bomFilePath, requestedVersion)
 	if err != nil {
 		return err
 	}
 	bom := document.BOM
 	version := cyclonedx.BOMVersion(bom.SpecVersion.String())
+	if bomFilePath != "" && requestedVersion != "" && version != requestedVersion {
+		return fmt.Errorf("--spec-version %s does not match input BOM specVersion %s", requestedVersion, version)
+	}
 
 	// Initialize the configured plugins for this scan.
 	pluginConstructors, err := getPluginConstructorsFromNames(viper.GetStringSlice("plugins"))
@@ -127,10 +131,13 @@ func runScan(bomFilePath string, newBOMVersion cyclonedx.BOMVersion, fs filesyst
 	return document.Write(target)
 }
 
-func loadBOM(bomFilePath string, newBOMVersion cyclonedx.BOMVersion) (*cyclonedx.BOMDocument, error) {
+func loadBOM(bomFilePath string, requestedVersion cyclonedx.BOMVersion) (*cyclonedx.BOMDocument, error) {
 	// Apply the requested version when creating a fresh BOM.
 	if bomFilePath == "" {
-		bom, err := cyclonedx.NewBOMWithMetadata(newBOMVersion)
+		if requestedVersion == "" {
+			requestedVersion = cyclonedx.BOMVersion17
+		}
+		bom, err := cyclonedx.NewBOMWithMetadata(requestedVersion)
 		if err != nil {
 			return nil, err
 		}
