@@ -33,6 +33,7 @@ import (
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
 	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx/mapper"
 	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -136,7 +137,7 @@ func TestPrivateKey(t *testing.T) {
 		raw:     []byte(privateKeyRaw),
 	}
 
-	components, err := findingWithMeta.getComponents()
+	components, err := findingWithMeta.getComponents(mapper.New(cyclonedx.BOMVersion17))
 	if err != nil {
 		t.Error(err)
 		return
@@ -157,9 +158,8 @@ func TestPrivateKey(t *testing.T) {
 	assert.Equal(t, keyComponent.CryptoProperties.OID, "1.2.840.113549.1.1.1")
 }
 
-// A PEM block recognized as a private key type whose body cannot be parsed (e.g. because it is
-// password-encrypted) must still be reported as a generic secret rather than dropped entirely.
-func TestEncryptedPrivateKeyFallsBackToGenericSecret(t *testing.T) {
+// An encrypted PEM key can be identified and linked to its cipher without decrypting it.
+func TestEncryptedPrivateKeyLinksToCipher(t *testing.T) {
 	detector, err := detect.NewDetectorDefaultConfig()
 	if err != nil {
 		t.Fail()
@@ -178,16 +178,22 @@ func TestEncryptedPrivateKeyFallsBackToGenericSecret(t *testing.T) {
 		raw:     []byte(encryptedPrivateKeyRaw),
 	}
 
-	components, err := findingWithMeta.getComponents()
+	components, err := findingWithMeta.getComponents(mapper.New(cyclonedx.BOMVersion17))
 	if err != nil {
 		t.Error(err)
 		return
 	}
 	// The encrypted-key component, plus a standalone algorithm component for its cipher
 	// referenced via SecuredBy.AlgorithmRef.
-	assert.Len(t, components, 2)
+	require.Len(t, components, 2)
 	assert.Equal(t, components[0].CryptoProperties.AssetType, cdx.CryptoAssetTypeRelatedCryptoMaterial)
-	assert.Equal(t, components[0].CryptoProperties.RelatedCryptoMaterialProperties.Type, cdx.RelatedCryptoMaterialTypePrivateKey)
+	material := components[0].CryptoProperties.RelatedCryptoMaterialProperties
+	require.NotNil(t, material)
+	assert.Equal(t, cdx.RelatedCryptoMaterialTypePrivateKey, material.Type)
+	assert.Empty(t, material.Value)
+	require.NotNil(t, material.SecuredBy)
+	assert.Equal(t, "Software", material.SecuredBy.Mechanism)
+	assert.Equal(t, cdx.BOMReference(components[1].BOMRef), material.SecuredBy.AlgorithmRef)
 }
 
 // testKeyPEMs holds synthetic PEM encodings of one RSA and one ECDSA key pair.

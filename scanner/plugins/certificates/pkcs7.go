@@ -20,6 +20,7 @@ import (
 	"encoding/asn1"
 	"encoding/pem"
 
+	"github.com/cbomkit/cbomkit-theia/scanner/cryptography"
 	"github.com/cbomkit/cbomkit-theia/scanner/x509"
 	log "github.com/sirupsen/logrus"
 	"github.com/smallstep/pkcs7"
@@ -28,7 +29,7 @@ import (
 )
 
 // parsePKCS7FromPath reads certificates from a binary or PEM-encoded PKCS#7 file.
-func parsePKCS7FromPath(raw []byte, path string) ([]*x509.CertificateWithMetadata, error) {
+func parsePKCS7FromPath(raw []byte, path string) ([]cryptography.Certificate, error) {
 	// Unwrap PEM if present so both parsers receive the binary container.
 	der := raw
 	if block, _ := pem.Decode(raw); block != nil {
@@ -44,20 +45,13 @@ func parsePKCS7FromPath(raw []byte, path string) ([]*x509.CertificateWithMetadat
 		return nil, nil
 	}
 
-	// Attach the file location to each certificate from the standard parser.
-	certsWithMetadata := make([]*x509.CertificateWithMetadata, 0, len(pkcs7Object.Certificates))
-	for _, cert := range pkcs7Object.Certificates {
-		certWithMetadata, err := x509.NewX509CertificateWithMetadata(cert, path)
-		if err != nil {
-			return make([]*x509.CertificateWithMetadata, 0), err
-		}
-		certsWithMetadata = append(certsWithMetadata, certWithMetadata)
-	}
-
-	return certsWithMetadata, nil
+	// Describe the readable certificates and report any rejected findings.
+	certs, rejected := x509.DescribeCertificates(pkcs7Object.Certificates, path)
+	warnRejectedCertificates(path, rejected)
+	return certs, nil
 }
 
-func parsePKCS7CertificateEntries(der []byte, path string, parseErr error) ([]*x509.CertificateWithMetadata, error) {
+func parsePKCS7CertificateEntries(der []byte, path string, parseErr error) ([]cryptography.Certificate, error) {
 	// Read the certificate set from the DER SignedData container.
 	entries, ok := readPKCS7CertificateSet(der)
 	if !ok {
@@ -65,20 +59,25 @@ func parsePKCS7CertificateEntries(der []byte, path string, parseErr error) ([]*x
 	}
 
 	// Use each entry's DER length to advance even when X.509 rejects its contents.
-	var certs []*x509.CertificateWithMetadata
+	var certs []cryptography.Certificate
+	var rejected []error
 	for !entries.Empty() {
 		var entry cryptobyte.String
 		if !entries.ReadAnyASN1Element(&entry, nil) {
 			return nil, parseErr
 		}
 
-		parsed, err := x509.ParseCertificatesToX509CertificateWithMetadata(entry, path)
+		parsed, entryRejected, err := x509.ParseCertificates(entry, path)
 		if err != nil {
 			log.WithField("path", path).WithError(err).Warn("Skipping PKCS#7 certificate")
 			continue
 		}
 		certs = append(certs, parsed...)
+		rejected = append(rejected, entryRejected...)
 	}
+
+	// Report rejected findings after checking the full certificate set's framing.
+	warnRejectedCertificates(path, rejected)
 	return certs, nil
 }
 

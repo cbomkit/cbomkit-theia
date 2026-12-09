@@ -27,10 +27,10 @@ import (
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
 	provcdx "github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx/mapper"
 	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
 	"github.com/cbomkit/cbomkit-theia/scanner/plugins"
 	"github.com/cbomkit/cbomkit-theia/scanner/tls"
-	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -90,6 +90,7 @@ func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version provc
 		return nil
 	}
 
+	output := mapper.New(version)
 	components := make([]cdx.Component, 0)
 
 	for _, f := range found {
@@ -108,14 +109,7 @@ func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version provc
 			}
 		}
 
-		fileComp := cdx.Component{
-			Type:        cdx.ComponentTypeFile,
-			Name:        filepath.Base(f.path),
-			Description: "OpenSSL configuration",
-			BOMRef:      uuid.New().String(),
-			Properties:  &props,
-			Evidence:    &cdx.Evidence{Occurrences: &[]cdx.EvidenceOccurrence{{Location: f.path}}},
-		}
+		fileComp := output.File(f.path, "OpenSSL configuration", props)
 		components = append(components, fileComp)
 
 		// 2) Build protocol + cipher suite components (if possible)
@@ -142,41 +136,15 @@ func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version provc
 			}
 		}
 
-		if len(versions) == 0 || len(suites) == 0 {
+		// Resolve cipher suites once and map them into each configured TLS version.
+		cipherSuites := tls.DescribeCipherSuites(suites)
+		if len(cipherSuites) == 0 {
 			continue
 		}
-		for _, v := range versions {
-			algoComps, protoComp, depMap := tls.BuildTLSProtocolComponents(v, suites, f.path)
-			if len(algoComps) == 0 && (protoComp == nil) {
-				continue
-			}
-			// Add algorithms first, then format the protocol references for the output version.
-			components = append(components, algoComps...)
-			if protoComp != nil {
-				switch version {
-				case provcdx.BOMVersion16:
-					// The TLS builder already uses the 1.6 representation.
-				case provcdx.BOMVersion17:
-					protocol := protoComp.CryptoProperties.ProtocolProperties
-					if refs := protocol.CryptoRefArray; refs != nil {
-						var related []cdx.RelatedCryptographicAsset
-						for _, ref := range *refs {
-							if ref != "" {
-								related = append(related, cdx.RelatedCryptographicAsset{Type: "algorithm", Ref: string(ref)})
-							}
-						}
-						if len(related) > 0 {
-							protocol.RelatedCryptographicAssets = &related
-						}
-						protocol.CryptoRefArray = nil
-					}
-				}
-				components = append(components, *protoComp)
-			}
-			// Add dependencies if any
-			if len(depMap) > 0 {
-				provcdx.AddDependencies(bom, depMap)
-			}
+		for _, tlsVersion := range versions {
+			protocolComponents, dependencies := output.TLS(tlsVersion, cipherSuites, f.path)
+			components = append(components, protocolComponents...)
+			provcdx.AddDependencies(bom, dependencies)
 		}
 	}
 

@@ -18,11 +18,19 @@ package scanner
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
 	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
@@ -154,6 +162,115 @@ func TestScanWritesVersionSpecificCryptoFields(t *testing.T) {
 					require.True(t, refs[ref], "unresolved dependency %q", ref)
 				}
 			}
+		})
+	}
+}
+
+func TestScanWritesPBES2KeysAndRSAPSSCertificate(t *testing.T) {
+	// Scan a test PBES2 key and a synthetic RSA-PSS certificate with its public key.
+	previousPlugins := viper.Get("plugins")
+	viper.Set("plugins", []string{"certificates", "secrets"})
+	t.Cleanup(func() { viper.Set("plugins", previousPlugins) })
+	const certPath, publicKeyPath, encryptedPath = "rsa-pss.der", "rsa-public.pem", "pbes2.pem"
+	const subjectName = "RSA-PSS test certificate"
+	root := t.TempDir()
+	require.NoError(t, os.CopyFS(root, os.DirFS("../testdata/encrypted_key/dir")))
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	certificate := &x509.Certificate{
+		SerialNumber:       big.NewInt(1),
+		Subject:            pkix.Name{CommonName: subjectName},
+		NotBefore:          time.Unix(0, 0),
+		NotAfter:           time.Unix(86400, 0),
+		SignatureAlgorithm: x509.SHA256WithRSAPSS,
+	}
+	derCertificate, err := x509.CreateCertificate(rand.Reader, certificate, certificate, &key.PublicKey, key)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, certPath), derCertificate, 0o600))
+	derPublicKey, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	publicKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: derPublicKey})
+	require.NoError(t, os.WriteFile(filepath.Join(root, publicKeyPath), publicKeyPEM, 0o600))
+	fs := filesystem.NewPlainFilesystem(root)
+
+	for _, version := range []cyclonedx.BOMVersion{cyclonedx.BOMVersion16, cyclonedx.BOMVersion17} {
+		t.Run(string(version), func(t *testing.T) {
+			// Run the normal scan and schema writer for the selected version.
+			var output bytes.Buffer
+			require.NoError(t, runScan("", version, fs, &output))
+			bom, err := cyclonedx.ParseBOM(&output)
+			require.NoError(t, err)
+			require.Equal(t, string(version), bom.SpecVersion.String())
+			require.NotNil(t, bom.Components)
+			byName := make(map[string]cdx.Component)
+			byRef := make(map[string]cdx.Component)
+			for _, component := range *bom.Components {
+				byName[component.Name] = component
+				byRef[component.BOMRef] = component
+			}
+
+			// Verify the encrypted key's cipher link, KDF, and source evidence.
+			for _, name := range []string{"encrypted-private-key", "AES-256-CBC", "PBKDF2-HMAC-SHA256"} {
+				require.Contains(t, byName, name)
+				evidence := byName[name].Evidence
+				require.NotNil(t, evidence)
+				require.NotNil(t, evidence.Occurrences)
+				require.Len(t, *evidence.Occurrences, 1)
+				require.Equal(t, encryptedPath, (*evidence.Occurrences)[0].Location)
+			}
+			encrypted := byName["encrypted-private-key"].CryptoProperties.RelatedCryptoMaterialProperties
+			require.Equal(t, cdx.RelatedCryptoMaterialTypePrivateKey, encrypted.Type)
+			require.Empty(t, encrypted.Value)
+			require.NotNil(t, encrypted.SecuredBy)
+			cipher := byRef[string(encrypted.SecuredBy.AlgorithmRef)]
+			require.Equal(t, "AES-256-CBC", cipher.Name)
+			require.Equal(t, cdx.CryptoAlgorithmModeCBC, cipher.CryptoProperties.AlgorithmProperties.Mode)
+			kdf := byName["PBKDF2-HMAC-SHA256"].CryptoProperties.AlgorithmProperties
+			require.Equal(t, cdx.CryptoPrimitiveKDF, kdf.Primitive)
+
+			// Both public key values should identify and contain DER, regardless of their source format.
+			var publicKeyPaths []string
+			for _, component := range *bom.Components {
+				if component.CryptoProperties == nil {
+					continue
+				}
+				material := component.CryptoProperties.RelatedCryptoMaterialProperties
+				if material == nil || material.Type != cdx.RelatedCryptoMaterialTypePublicKey {
+					continue
+				}
+				require.Equal(t, "DER", material.Format)
+				value, err := base64.StdEncoding.DecodeString(material.Value)
+				require.NoError(t, err)
+				require.Equal(t, derPublicKey, value)
+				publicKeyPaths = append(publicKeyPaths, (*component.Evidence.Occurrences)[0].Location)
+			}
+			require.ElementsMatch(t, []string{certPath, publicKeyPath}, publicKeyPaths)
+
+			// Check the RSA-PSS padding and dependencies in both emitted BOMs.
+			signatureName := x509.SHA256WithRSAPSS.String()
+			require.Contains(t, byName, signatureName)
+			signature := byName[signatureName]
+			require.Equal(t, cdx.CryptoPaddingOther, signature.CryptoProperties.AlgorithmProperties.Padding)
+			require.Contains(t, byName, subjectName)
+			properties := byName[subjectName].CryptoProperties.CertificateProperties
+			if version == cyclonedx.BOMVersion16 {
+				require.Equal(t, cdx.BOMReference(signature.BOMRef), properties.SignatureAlgorithmRef)
+			} else {
+				require.NotNil(t, properties.RelatedCryptographicAssets)
+				require.Contains(t, *properties.RelatedCryptographicAssets, cdx.RelatedCryptographicAsset{Type: "algorithm", Ref: signature.BOMRef})
+			}
+			require.NotNil(t, bom.Dependencies)
+			var parts []string
+			for _, dependency := range *bom.Dependencies {
+				if dependency.Ref == signature.BOMRef {
+					require.NotNil(t, dependency.Dependencies)
+					for _, ref := range *dependency.Dependencies {
+						require.Contains(t, byRef, ref)
+						parts = append(parts, byRef[ref].Name)
+					}
+				}
+			}
+			require.ElementsMatch(t, []string{"RSA", "SHA256"}, parts)
 		})
 	}
 }

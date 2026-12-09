@@ -23,6 +23,8 @@ import (
 	"strings"
 
 	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx/mapper"
+	"github.com/cbomkit/cbomkit-theia/scanner/cryptography"
 	"github.com/cbomkit/cbomkit-theia/scanner/x509"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
@@ -66,7 +68,7 @@ func (plugin *Plugin) UpdateBOM17(fs filesystem.Filesystem, bom *cdx.BOM) error 
 
 // updateBOM adds the certificates found in the filesystem.
 func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version cyclonedx.BOMVersion) error {
-	var certificates []*x509.CertificateWithMetadata
+	var certificates []cryptography.Certificate
 
 	// Set GODEBUG to allow negative serial numbers (see https://github.com/golang/go/commit/db13584baedce4909915cb4631555f6dbd7b8c38)
 	err := setX509NegativeSerial()
@@ -100,7 +102,7 @@ func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version cyclone
 			}
 
 			// Parse certificate files and look for certificate blocks in other files.
-			var certs []*x509.CertificateWithMetadata
+			var certs []cryptography.Certificate
 			switch filepath.Ext(path) {
 			case ".p7a", ".p7b", ".p7c", ".p7r", ".p7s", ".spc":
 				certs, err = parsePKCS7FromPath(raw, path)
@@ -131,68 +133,19 @@ func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version cyclone
 
 	log.WithField("numberOfDetectedCertificates", len(certificates)).Info("Certificate searching done")
 
+	// Map each readable certificate into the selected BOM version.
+	output := mapper.New(version)
 	for _, cert := range certificates {
-		components, dependencyMap, err := x509.GenerateCdxComponents(cert)
-		if err != nil {
-			// A certificate we cannot describe is skipped, not a scan failure, so log where it was found
-			// and why it was skipped instead of failing the scan
-			log.WithField("path", cert.Path()).WithError(err).Warn("Skipping certificate")
-			continue
-		}
-
-		// Select field names and relationships for the output version.
-		switch version {
-		case cyclonedx.BOMVersion16:
-			// The X.509 builder already uses the 1.6 representation.
-		case cyclonedx.BOMVersion17:
-			for _, component := range *components {
-				crypto := component.CryptoProperties
-				if crypto == nil {
-					continue
-				}
-
-				// Use the registered 1.7 name for Ed25519.
-				if algorithm := crypto.AlgorithmProperties; algorithm != nil && algorithm.Curve == "Ed25519" {
-					algorithm.EllipticCurve = "other/Ed25519"
-					algorithm.Curve = ""
-				}
-
-				// Link the certificate to its identified signature algorithm and public key.
-				if certificate := crypto.CertificateProperties; certificate != nil {
-					var related []cdx.RelatedCryptographicAsset
-					if ref := certificate.SignatureAlgorithmRef; ref != "" {
-						related = append(related, cdx.RelatedCryptographicAsset{Type: "algorithm", Ref: string(ref)})
-					}
-					if ref := certificate.SubjectPublicKeyRef; ref != "" {
-						related = append(related, cdx.RelatedCryptographicAsset{Type: "publicKey", Ref: string(ref)})
-					}
-					if len(related) > 0 {
-						certificate.RelatedCryptographicAssets = &related
-					}
-					certificate.SignatureAlgorithmRef = ""
-					certificate.SubjectPublicKeyRef = ""
-					certificate.CertificateFileExtension = certificate.CertificateExtension
-					certificate.CertificateExtension = ""
-				}
-
-				// Link the public key material to its generating algorithm.
-				if material := crypto.RelatedCryptoMaterialProperties; material != nil && material.AlgorithmRef != "" {
-					material.RelatedCryptographicAssets = &[]cdx.RelatedCryptographicAsset{{Type: "algorithm", Ref: string(material.AlgorithmRef)}}
-					material.AlgorithmRef = ""
-				}
-			}
-		}
-
-		// Append the generated assets and their dependencies to the submitted BOM.
-		cyclonedx.AddComponents(bom, *components)
-		cyclonedx.AddDependencies(bom, *dependencyMap)
+		components, dependencies := output.Certificate(cert)
+		cyclonedx.AddComponents(bom, components)
+		cyclonedx.AddDependencies(bom, dependencies)
 	}
 	return nil
 }
 
 // parsePEMCertificatesFromPath returns nil when no PEM certificate blocks were found.
 // If blocks were found but none could be parsed, it returns an empty slice.
-func parsePEMCertificatesFromPath(raw []byte, path string) []*x509.CertificateWithMetadata {
+func parsePEMCertificatesFromPath(raw []byte, path string) []cryptography.Certificate {
 	// Select certificate blocks even when the file also contains other PEM data.
 	blocks := pemlib.ParsePEMToBlocksWithTypeFilter(raw, pemlib.Filter{
 		FilterType: pemlib.TypeAllowlist,
@@ -203,9 +156,9 @@ func parsePEMCertificatesFromPath(raw []byte, path string) []*x509.CertificateWi
 	}
 
 	// Keep certificates from each readable block and warn about rejected blocks.
-	certs := make([]*x509.CertificateWithMetadata, 0, len(blocks))
+	certs := make([]cryptography.Certificate, 0, len(blocks))
 	for block := range blocks {
-		moreCerts, err := x509.ParseCertificatesToX509CertificateWithMetadata(block.Bytes, path)
+		moreCerts, err := parseDERCertificatesFromPath(block.Bytes, path)
 		if err != nil {
 			log.WithField("path", path).WithError(err).Warn("Skipping PEM certificate block")
 			continue
@@ -217,13 +170,25 @@ func parsePEMCertificatesFromPath(raw []byte, path string) []*x509.CertificateWi
 }
 
 // parseX509CertFromPath reads certificates in PEM or binary DER format.
-func parseX509CertFromPath(raw []byte, path string) ([]*x509.CertificateWithMetadata, error) {
+func parseX509CertFromPath(raw []byte, path string) ([]cryptography.Certificate, error) {
 	// Try binary DER only when the file has no PEM certificate blocks.
 	if certs := parsePEMCertificatesFromPath(raw, path); certs != nil {
 		return certs, nil
 	}
 
-	return x509.ParseCertificatesToX509CertificateWithMetadata(raw, path)
+	return parseDERCertificatesFromPath(raw, path)
+}
+
+func parseDERCertificatesFromPath(der []byte, path string) ([]cryptography.Certificate, error) {
+	certs, rejected, err := x509.ParseCertificates(der, path)
+	warnRejectedCertificates(path, rejected)
+	return certs, err
+}
+
+func warnRejectedCertificates(path string, rejected []error) {
+	for _, err := range rejected {
+		log.WithField("path", path).WithError(err).Warn("Skipping certificate")
+	}
 }
 
 // Set x509negativeserial=1 in the GODEBUG environment variable.

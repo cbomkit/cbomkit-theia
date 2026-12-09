@@ -21,17 +21,15 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"math/big"
 	"testing"
 	"time"
 
-	cdx "github.com/CycloneDX/cyclonedx-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestGenerateCdxComponent_Ed25519PublicKey(t *testing.T) {
+func TestDescribeKey_Ed25519PublicKey(t *testing.T) {
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	expectedValue, err := x509.MarshalPKIXPublicKey(publicKey)
@@ -54,15 +52,14 @@ func TestGenerateCdxComponent_Ed25519PublicKey(t *testing.T) {
 		"pointer":                       &publicKey,
 	} {
 		t.Run(name, func(t *testing.T) {
-			component, err := GenerateCdxComponent(key)
+			material, err := DescribeKey(key)
 			require.NoError(t, err)
-			assert.Equal(t, "ED25519", component.Name)
-			properties := component.CryptoProperties.RelatedCryptoMaterialProperties
-			assert.Equal(t, cdx.RelatedCryptoMaterialTypePublicKey, properties.Type)
-			if assert.NotNil(t, properties.Size) {
-				assert.Equal(t, 256, *properties.Size)
+			assert.Equal(t, "ED25519", material.Name)
+			assert.False(t, material.Private)
+			if assert.NotNil(t, material.SizeBits) {
+				assert.Equal(t, 256, *material.SizeBits)
 			}
-			assert.Equal(t, base64.StdEncoding.EncodeToString(expectedValue), properties.Value)
+			assert.Equal(t, expectedValue, material.PublicDER)
 		})
 	}
 }

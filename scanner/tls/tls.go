@@ -24,105 +24,39 @@ import (
 	"strings"
 	"sync"
 
-	cdx "github.com/CycloneDX/cyclonedx-go"
-	"github.com/google/uuid"
+	"github.com/cbomkit/cbomkit-theia/scanner/cryptography"
 )
 
-// BuildTLSProtocolComponents constructs a TLS protocol component and its dependency map.
-//
-// Inputs:
-//   - version: TLS version string (e.g., "1.2", "1.3").
-//   - suiteNames: TLS cipher suite names like "TLS_AES_128_GCM_SHA256".
-//   - srcPath: evidence location for the protocol/algorithms.
-//
-// Output:
-//   - algoComps: algorithm components referenced by the cipher suites (deduplicated, deterministic order).
-//   - proto: TLS protocol component (nil if no recognized suites).
-//   - depMap: dependencies from the protocol to its algorithms.
-func BuildTLSProtocolComponents(version string, suiteNames []string, srcPath string) ([]cdx.Component, *cdx.Component, map[cdx.BOMReference][]string) {
-	// Load DB lazily
+// DescribeCipherSuites looks up recognized suites in name order.
+func DescribeCipherSuites(suiteNames []string) []cryptography.CipherSuite {
 	if err := loadCipherSuitesDB(); err != nil {
-		return nil, nil, nil
+		return nil
 	}
 
-	algoComps := make([]cdx.Component, 0)
-	algoRefSet := map[string]struct{}{}
-	refOrder := make([]cdx.BOMReference, 0)
-	cipherSuites := make([]cdx.CipherSuite, 0)
-
-	// deterministic order over provided names
-	sortedNames := make([]string, 0, len(suiteNames))
-	sortedNames = append(sortedNames, suiteNames...)
+	// Use the same ordering regardless of how the caller found the suite names.
+	sortedNames := append([]string(nil), suiteNames...)
 	sort.Strings(sortedNames)
+	suites := make([]cryptography.CipherSuite, 0, len(sortedNames))
 
 	for _, name := range sortedNames {
-		cs, ok := cipherSuiteDB.byName[name]
+		entry, ok := cipherSuiteDB.byName[name]
 		if !ok {
 			continue
 		}
-		// Build identifiers from hex bytes
-		identifiers := make([]string, 0)
-		if cs.HexByte1 != "" && cs.HexByte2 != "" {
-			identifiers = append(identifiers, cs.HexByte1, cs.HexByte2)
+
+		// Describe the suite's identifier bytes and the algorithms they select.
+		identifiers := make([]string, 0, 2)
+		if entry.HexByte1 != "" && entry.HexByte2 != "" {
+			identifiers = append(identifiers, entry.HexByte1, entry.HexByte2)
 		}
-
-		// Extract algorithms from the cipher suite fields
-		algRefsForSuite := make([]cdx.BOMReference, 0)
-		algs := extractAlgorithmsFromSuite(cs)
-		for _, a := range algs {
-			comp := makeAlgorithmComponent(a, srcPath)
-			if comp.BOMRef == "" {
-				continue
-			}
-			if _, seen := algoRefSet[comp.BOMRef]; !seen {
-				algoRefSet[comp.BOMRef] = struct{}{}
-				algoComps = append(algoComps, comp)
-				refOrder = append(refOrder, cdx.BOMReference(comp.BOMRef))
-			}
-			algRefsForSuite = append(algRefsForSuite, cdx.BOMReference(comp.BOMRef))
+		names := extractAlgorithmsFromSuite(entry)
+		algorithms := make([]cryptography.Algorithm, 0, len(names))
+		for _, algorithm := range names {
+			algorithms = append(algorithms, describeAlgorithm(algorithm))
 		}
-		cipherSuites = append(cipherSuites, cdx.CipherSuite{
-			Name:        name,
-			Algorithms:  &algRefsForSuite,
-			Identifiers: &identifiers,
-		})
+		suites = append(suites, cryptography.CipherSuite{Name: name, Identifiers: identifiers, Algorithms: algorithms})
 	}
-
-	if len(cipherSuites) == 0 {
-		return nil, nil, nil
-	}
-
-	// protocol component
-	protoRef := cdx.BOMReference(uuid.New().String())
-	protoName := "TLSv" + version
-	refsCopy := make([]cdx.BOMReference, len(refOrder))
-	copy(refsCopy, refOrder)
-	proto := cdx.Component{
-		Type:   cdx.ComponentTypeCryptographicAsset,
-		Name:   protoName,
-		BOMRef: string(protoRef),
-		CryptoProperties: &cdx.CryptoProperties{
-			AssetType: cdx.CryptoAssetTypeProtocol,
-			ProtocolProperties: &cdx.CryptoProtocolProperties{
-				Type:           cdx.CryptoProtocolTypeTLS,
-				Version:        version,
-				CipherSuites:   &cipherSuites,
-				CryptoRefArray: &refsCopy,
-			},
-		},
-		Evidence: &cdx.Evidence{Occurrences: &[]cdx.EvidenceOccurrence{{Location: srcPath}}},
-	}
-
-	// Link the protocol to the algorithm components created for its cipher suites.
-	depMap := make(map[cdx.BOMReference][]string)
-	if len(refOrder) > 0 {
-		depMap[protoRef] = make([]string, 0, len(refOrder))
-		for _, r := range refOrder {
-			depMap[protoRef] = append(depMap[protoRef], string(r))
-		}
-	}
-
-	return algoComps, &proto, depMap
+	return suites
 }
 
 // --- Embedded cipher suites DB and helpers ---
@@ -222,41 +156,37 @@ func extractAlgorithmsFromSuite(cs *cipherSuite) []string {
 	return algs
 }
 
-func makeAlgorithmComponent(name, srcPath string) cdx.Component {
+func describeAlgorithm(name string) cryptography.Algorithm {
 	upper := strings.ToUpper(name)
-	ref := uuid.New().String()
-	comp := cdx.Component{Type: cdx.ComponentTypeCryptographicAsset, Name: normalizedAlgoName(upper), BOMRef: ref,
-		CryptoProperties: &cdx.CryptoProperties{AssetType: cdx.CryptoAssetTypeAlgorithm, AlgorithmProperties: &cdx.CryptoAlgorithmProperties{}},
-		Evidence:         &cdx.Evidence{Occurrences: &[]cdx.EvidenceOccurrence{{Location: srcPath}}},
-	}
-	ap := comp.CryptoProperties.AlgorithmProperties
-	// Primitive + details
+	algorithm := cryptography.Algorithm{Name: normalizedAlgoName(upper)}
+
+	// Infer the primitive and details associated with the registered algorithm name.
 	switch {
 	case strings.HasPrefix(upper, "AES"):
-		ap.Primitive = cdx.CryptoPrimitiveBlockCipher
+		algorithm.Primitive = cryptography.BlockCipher
 		if strings.Contains(upper, "GCM") {
-			ap.Mode = cdx.CryptoAlgorithmModeGCM
+			algorithm.Mode = cryptography.GCM
 		} else if strings.Contains(upper, "CBC") {
-			ap.Mode = cdx.CryptoAlgorithmModeCBC
+			algorithm.Mode = cryptography.CBC
 		}
 	case strings.HasPrefix(upper, "SHA"):
-		ap.Primitive = cdx.CryptoPrimitiveHash
+		algorithm.Primitive = cryptography.Hash
 		if i := strings.IndexAny(upper, "0123456789"); i != -1 {
-			ap.ParameterSetIdentifier = upper[i:]
+			algorithm.ParameterSet = upper[i:]
 		}
 	case strings.HasSuffix(upper, "WITHRSA") || strings.HasSuffix(upper, "WITHDSA") || strings.HasSuffix(upper, "WITHECDSA"):
-		ap.Primitive = cdx.CryptoPrimitiveSignature
+		algorithm.Primitive = cryptography.Signature
 	case upper == "DH" || upper == "ECDH":
-		ap.Primitive = cdx.CryptoPrimitiveKeyAgree
+		algorithm.Primitive = cryptography.KeyAgreement
 	}
-	// Known OIDs (limited, mirror opensslconf)
+	// Supply the OID for algorithms with a known identifier.
 	switch upper {
 	case "DH":
-		comp.CryptoProperties.OID = "1.2.840.113549.1.3.1"
+		algorithm.OID = "1.2.840.113549.1.3.1"
 	case "SHA256WITHDSA":
-		comp.CryptoProperties.OID = "2.16.840.1.101.3.4.3.2"
+		algorithm.OID = "2.16.840.1.101.3.4.3.2"
 	}
-	return comp
+	return algorithm
 }
 
 // MapOpenSSLNamesToTLS maps OpenSSL cipher names (e.g., "ECDHE-ECDSA-AES256-GCM-SHA384")
