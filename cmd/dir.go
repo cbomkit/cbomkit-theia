@@ -20,8 +20,6 @@ import (
 	"io"
 	"os"
 
-	log "github.com/sirupsen/logrus"
-
 	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
 	"github.com/cbomkit/cbomkit-theia/scanner"
 	"github.com/spf13/cobra"
@@ -41,7 +39,11 @@ Examples:
 cbomkit-theia dir my/cool/directory
 `,
 	Args: cobra.ExactArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
+		// Argument validation has passed, so scan failures only need a diagnostic.
+		cmd.SilenceUsage = true
+
+		// Provide the filtered directory and BOM input to the scanner.
 		container := dig.New()
 
 		if err := container.Provide(func() filesystem.Filesystem {
@@ -49,27 +51,22 @@ cbomkit-theia dir my/cool/directory
 			patterns := filesystem.LoadIgnorePatterns(args[0], viper.GetStringSlice("ignore"), ignorePatterns)
 			return filesystem.NewFilteredFilesystem(plain, patterns)
 		}); err != nil {
-			log.Error("Could not scan dir: ", err)
-			return
+			return err
 		}
 
 		if err := container.Provide(func() string {
 			return bomFilePath
 		}, dig.Name("bomFilePath")); err != nil {
-			log.Error("Could not scan dir: ", err)
-			return
+			return err
 		}
 
 		if err := container.Provide(func() io.Writer {
 			return os.Stdout
 		}); err != nil {
-			log.Error("Could not scan dir: ", err)
-			return
+			return err
 		}
 
-		if err := container.Invoke(scanner.RunScan); err != nil {
-			log.Error("Could not scan dir: ", err)
-			return
-		}
+		// Return scan errors to Cobra so the command exits unsuccessfully.
+		return container.Invoke(scanner.RunScan)
 	},
 }

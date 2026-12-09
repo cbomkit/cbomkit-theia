@@ -78,26 +78,18 @@ func getPluginConstructorsFromNames(names []string) ([]pluginpackage.PluginConst
 
 // RunScan High-level function to do most heavy lifting for scanning a filesystem with a BOM.
 func RunScan(params ParameterStruct) error {
-	return runScan(params.BomFilePath, params.Fs, params.Target)
+	return runScan(params.BomFilePath, cyclonedx.BOMVersion17, params.Fs, params.Target)
 }
 
-func runScan(bomFilePath string, fs filesystem.Filesystem, target io.Writer) error {
-	var bom *cdx.BOM
-	if bomFilePath != "" {
-		log.WithField("path", bomFilePath).Debug("bom provided")
-
-		bomReader, err := os.Open(bomFilePath)
-		if err != nil {
-			return err
-		}
-		bom, err = cyclonedx.ParseBOM(bomReader)
-		if err != nil {
-			return err
-		}
-	} else {
-		bom = cyclonedx.NewBOMWithMetadata()
+func runScan(bomFilePath string, newBOMVersion cyclonedx.BOMVersion, fs filesystem.Filesystem, target io.Writer) error {
+	// Select the version from the submitted or freshly created BOM before initializing plugins.
+	bom, err := loadBOM(bomFilePath, newBOMVersion)
+	if err != nil {
+		return err
 	}
+	version := cyclonedx.BOMVersion(bom.SpecVersion.String())
 
+	// Initialize the configured plugins for this scan.
 	pluginConstructors, err := getPluginConstructorsFromNames(viper.GetStringSlice("plugins"))
 	if err != nil {
 		return err
@@ -117,14 +109,31 @@ func runScan(bomFilePath string, fs filesystem.Filesystem, target io.Writer) err
 		plugins = append(plugins, plugin)
 	}
 
+	// Enrich the BOM with the selected version before encoding it.
 	scan := newScanner(plugins)
-
-	newBom, err := scan.scan(bom, fs)
+	newBom, err := scan.scan(bom, fs, version)
 	if err != nil {
 		return err
 	}
 	scan.addMetadata(newBom)
 	return cyclonedx.WriteBOM(newBom, target)
+}
+
+func loadBOM(bomFilePath string, newBOMVersion cyclonedx.BOMVersion) (*cdx.BOM, error) {
+	// Apply the requested version when creating a fresh BOM.
+	if bomFilePath == "" {
+		return cyclonedx.NewBOMWithMetadata(newBOMVersion)
+	}
+
+	// Read the version declared in the submitted BOM.
+	log.WithField("path", bomFilePath).Debug("bom provided")
+	bomReader, err := os.Open(bomFilePath)
+	if err != nil {
+		return nil, err
+	}
+	defer bomReader.Close()
+
+	return cyclonedx.ParseBOM(bomReader)
 }
 
 // scanner is used internally to represent a single scanner with several plugins (e.g. java.security plugin) scanning a single filesystem (e.g. a docker image layer)
@@ -133,8 +142,8 @@ type scanner struct {
 }
 
 // Scan a single BOM using all plugins
-func (scanner *scanner) scan(bom *cdx.BOM, fs filesystem.Filesystem) (*cdx.BOM, error) {
-	var err error
+func (scanner *scanner) scan(bom *cdx.BOM, fs filesystem.Filesystem, version cyclonedx.BOMVersion) (*cdx.BOM, error) {
+	// Give plugins a component list to update when the input omits it.
 	if bom.Components == nil {
 		log.Warn("No BOM provided or provided BOM does not have any components, this scan will only add components")
 		bom.Components = new([]cdx.Component)
@@ -145,14 +154,25 @@ func (scanner *scanner) scan(bom *cdx.BOM, fs filesystem.Filesystem) (*cdx.BOM, 
 		return int(a.GetType()) - int(b.GetType())
 	})
 
+	// Run each plugin through the entry point for the selected version.
 	for _, plugin := range scanner.configPlugins {
 		log.Info("=> Running ", plugin.GetName())
-		err = plugin.UpdateBOM(fs, bom)
-		if err != nil {
-			return bom, fmt.Errorf("plugin (%v) failed to updated components of bom; %w", plugin.GetName(), err)
+		if err := updatePluginBOM(plugin, fs, bom, version); err != nil {
+			return bom, fmt.Errorf("plugin %s failed to update BOM: %w", plugin.GetName(), err)
 		}
 	}
 	return bom, nil
+}
+
+func updatePluginBOM(plugin pluginpackage.Plugin, fs filesystem.Filesystem, bom *cdx.BOM, version cyclonedx.BOMVersion) error {
+	// Require every plugin to handle each supported version explicitly.
+	switch version {
+	case cyclonedx.BOMVersion16:
+		return plugin.UpdateBOM16(fs, bom)
+	case cyclonedx.BOMVersion17:
+		return plugin.UpdateBOM17(fs, bom)
+	}
+	return fmt.Errorf("unsupported CycloneDX specVersion %q", version)
 }
 
 // Create a new scanner object for the specific filesystem

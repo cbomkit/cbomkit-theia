@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -70,15 +71,18 @@ cbomkit-theia image nginx`,
 		}
 	},
 	Args: cobra.ExactArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
+		// Argument validation has passed, so scan failures only need a diagnostic.
+		cmd.SilenceUsage = true
+
+		// Resolve the image before creating its scan filesystem.
 		image, err := docker.GetImage(args[0])
 		if err != nil {
-			log.Error("could not fetch image: ", err)
-			return
+			return fmt.Errorf("could not fetch image: %w", err)
 		}
-		if err := prepareImageAndRun(image); err != nil {
-			log.Error("could not scan image: ", err)
-		}
+
+		// Return scan errors to Cobra so the command exits unsuccessfully.
+		return prepareImageAndRun(image)
 	},
 }
 

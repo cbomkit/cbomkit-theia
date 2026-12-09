@@ -56,9 +56,16 @@ func (*Plugin) GetType() plugins.PluginType {
 	return plugins.PluginTypeVerify
 }
 
-// UpdateBOM High-level function to update a list of components
-// (e.g., remove components and add new ones) based on the underlying filesystem
-func (plugin *Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
+func (plugin *Plugin) UpdateBOM16(fs filesystem.Filesystem, bom *cdx.BOM) error {
+	return plugin.updateBOM(fs, bom)
+}
+
+func (plugin *Plugin) UpdateBOM17(fs filesystem.Filesystem, bom *cdx.BOM) error {
+	return plugin.updateBOM(fs, bom)
+}
+
+// updateBOM checks the components against the Java security configuration in the filesystem.
+func (plugin *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 	log.Warn("Current version does not take dynamic changes of java javaSecurity properties (e.g. via System.setProperty) into account.")
 	javaSecurityFiles, err := plugin.findJavaSecurityFiles(fs)
 	if err != nil {

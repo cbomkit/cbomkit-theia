@@ -58,7 +58,7 @@ Directory scans need only the CLI. To scan images from a local Docker daemon, ma
 ./cbomkit-theia dir ./my-project --bom input.cbom.json > enriched.cbom.json
 ```
 
-Both commands write CycloneDX JSON to standard output. New CBOMs use CycloneDX 1.7. When you pass `--bom`, the output retains the input BOM's CycloneDX version. Use a different output file because the shell opens it before Theia reads the input.
+Both commands write CycloneDX JSON to standard output. New CBOMs use CycloneDX 1.7. `--bom` accepts CycloneDX 1.6 and 1.7 JSON and retains the input BOM's specification version. Use a different output file because the shell opens it before Theia reads the input.
 
 Run `./cbomkit-theia dir --help` or `./cbomkit-theia image --help` for the full list of options.
 
