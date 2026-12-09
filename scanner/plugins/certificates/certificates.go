@@ -17,9 +17,11 @@
 package certificates
 
 import (
+	"crypto/sha256"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
@@ -58,7 +60,32 @@ func NewCertificatePlugin() (plugins.Plugin, error) {
 
 // UpdateBOM Add the found certificates to the slice of components
 func (*Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
-	var certificates []*x509.CertificateWithMetadata
+	// The same certificate is typically found many times as it is in a CA
+	// bundle, file, symlinked to the same location, etc. It would be very noisy
+	// to repeatedly report it as separate findings
+	type foundCertificate struct {
+		certificate *x509.CertificateWithMetadata
+		paths       []string
+	}
+	var certificates []*foundCertificate
+
+	byHash := make(map[[sha256.Size]byte]*foundCertificate)
+	addCertificates := func(path string, certs []*x509.CertificateWithMetadata) {
+		for _, cert := range certs {
+			hash := sha256.Sum256(cert.Raw)
+			found, ok := byHash[hash]
+			if !ok {
+				found = &foundCertificate{certificate: cert}
+				byHash[hash] = found
+				certificates = append(certificates, found)
+			}
+			if !slices.Contains(found.paths, path) {
+				found.paths = append(found.paths, path)
+			}
+		}
+	}
+
+	excludesOsTrustStore := viper.GetBool(ExcludesOsTrustStoreKey)
 
 	// Set GODEBUG to allow negative serial numbers (see https://github.com/golang/go/commit/db13584baedce4909915cb4631555f6dbd7b8c38)
 	err := setX509NegativeSerial()
@@ -68,6 +95,10 @@ func (*Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 
 	err = fs.WalkDir(
 		func(path string) error {
+			if excludesOsTrustStore && IsOsTrustStorePath(path) {
+				log.WithField("path", path).Debug("Skipping OS trust store")
+				return nil
+			}
 			// Skip large files
 			maxFileSize := viper.GetInt64("keys.max_file_size")
 			if maxFileSize <= 0 {
@@ -107,7 +138,7 @@ func (*Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 				log.WithField("path", path).WithError(err).Warn("Skipping certificate file")
 				return nil
 			}
-			certificates = append(certificates, certs...)
+			addCertificates(path, certs)
 			return nil
 		})
 
@@ -123,13 +154,30 @@ func (*Plugin) UpdateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 
 	log.WithField("numberOfDetectedCertificates", len(certificates)).Info("Certificate searching done")
 
-	for _, cert := range certificates {
-		components, dependencyMap, err := x509.GenerateCdxComponents(cert)
+	for _, found := range certificates {
+		components, dependencyMap, err := x509.GenerateCdxComponents(found.certificate)
 		if err != nil {
 			// A certificate we cannot describe is skipped, not a scan failure, so log where it was found
 			// and why it was skipped instead of failing the scan
-			log.WithField("path", cert.Path()).WithError(err).Warn("Skipping certificate")
+			log.WithField("path", found.paths).WithError(err).Warn("Skipping certificate")
 			continue
+		}
+		slices.Sort(found.paths)
+		occurrences := make([]cdx.EvidenceOccurrence, len(found.paths))
+		for i, path := range found.paths {
+			occurrences[i] = cdx.EvidenceOccurrence{Location: path}
+		}
+		inOsTrustStoreOnly := !slices.ContainsFunc(found.paths, func(path string) bool { return !IsOsTrustStorePath(path) })
+		for i := range *components {
+			component := &(*components)[i]
+			componentOccurrences := slices.Clone(occurrences)
+			component.Evidence = &cdx.Evidence{Occurrences: &componentOccurrences}
+			if inOsTrustStoreOnly && component.CryptoProperties != nil && component.CryptoProperties.AssetType == cdx.CryptoAssetTypeCertificate {
+				if component.Properties == nil {
+					component.Properties = &[]cdx.Property{}
+				}
+				*component.Properties = append(*component.Properties, cdx.Property{Name: TrustStorePropertyName, Value: "os"})
+			}
 		}
 		cyclonedx.AddComponents(bom, *components)
 		cyclonedx.AddDependencies(bom, *dependencyMap)
