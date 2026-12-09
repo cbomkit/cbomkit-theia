@@ -50,6 +50,8 @@ To build the container image locally, run `docker build -t cbomkit-theia .` from
 ./cbomkit-theia image nginx:alpine > image.cbom.json
 ```
 
+New CBOMs use CycloneDX 1.7 by default. Use `--spec-version 1.6` or `--spec-version 1.7` with either command to select the version.
+
 Directory scans need only the CLI. To scan images from a local Docker daemon, make sure the daemon is reachable. The CLI honors `DOCKER_HOST` and can also use the active Docker context. To specify a socket when `DOCKER_HOST` is unset, pass `--docker_host` or set `docker_host` in the YAML configuration.
 
 ### Enrich an existing CBOM
@@ -58,7 +60,7 @@ Directory scans need only the CLI. To scan images from a local Docker daemon, ma
 ./cbomkit-theia dir ./my-project --bom input.cbom.json > enriched.cbom.json
 ```
 
-Both commands write CycloneDX JSON to standard output. New CBOMs use CycloneDX 1.7. `--bom` accepts CycloneDX 1.6 and 1.7 JSON and retains the input BOM's specification version. Use a different output file because the shell opens it before Theia reads the input.
+Both commands write CycloneDX JSON to standard output. `--bom` accepts CycloneDX 1.6 and 1.7 JSON and retains the input BOM's specification version. If you also pass `--spec-version`, it must match the input version. Use a different output file because the shell opens it before Theia reads the input.
 
 Run `./cbomkit-theia dir --help` or `./cbomkit-theia image --help` for the full list of options.
 
