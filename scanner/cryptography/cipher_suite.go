@@ -19,5 +19,21 @@ package cryptography
 type CipherSuite struct {
 	Name        string
 	Identifiers []string
-	Algorithms  []Algorithm
+	Algorithms  []CipherSuiteAlgorithm
 }
+
+// CipherSuiteAlgorithm identifies an algorithm and each role it fills in a suite.
+type CipherSuiteAlgorithm struct {
+	Algorithm  Algorithm
+	SourceName string
+	Roles      []CipherSuiteRole
+}
+
+type CipherSuiteRole string
+
+const (
+	CipherSuiteKeyExchange    CipherSuiteRole = "key-exchange"
+	CipherSuiteEncryption     CipherSuiteRole = "encryption"
+	CipherSuiteDigest         CipherSuiteRole = "digest"
+	CipherSuiteAuthentication CipherSuiteRole = "authentication"
+)

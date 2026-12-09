@@ -49,12 +49,11 @@ func DescribeCipherSuites(suiteNames []string) []cryptography.CipherSuite {
 		if entry.HexByte1 != "" && entry.HexByte2 != "" {
 			identifiers = append(identifiers, entry.HexByte1, entry.HexByte2)
 		}
-		names := extractAlgorithmsFromSuite(entry)
-		algorithms := make([]cryptography.Algorithm, 0, len(names))
-		for _, algorithm := range names {
-			algorithms = append(algorithms, describeAlgorithm(algorithm))
-		}
-		suites = append(suites, cryptography.CipherSuite{Name: name, Identifiers: identifiers, Algorithms: algorithms})
+		suites = append(suites, cryptography.CipherSuite{
+			Name:        name,
+			Identifiers: identifiers,
+			Algorithms:  describeSuiteAlgorithms(entry),
+		})
 	}
 	return suites
 }
@@ -122,45 +121,118 @@ func loadCipherSuitesDB() error {
 	return cipherSuiteErr
 }
 
-func extractAlgorithmsFromSuite(cs *cipherSuite) []string {
-	algs := make([]string, 0)
-	seen := make(map[string]struct{})
-	if cs.KexAlgorithm != "" && cs.KexAlgorithm != "-" {
-		kex := strings.TrimSpace(cs.KexAlgorithm)
-		if _, ok := seen[kex]; !ok {
-			algs = append(algs, kex)
-			seen[kex] = struct{}{}
-		}
+func describeSuiteAlgorithms(suite *cipherSuite) []cryptography.CipherSuiteAlgorithm {
+	// Keep the existing emission order and retain every role when a name is shared.
+	sources := []struct {
+		name string
+		role cryptography.CipherSuiteRole
+	}{
+		{suite.KexAlgorithm, cryptography.CipherSuiteKeyExchange},
+		{suite.EncAlgorithm, cryptography.CipherSuiteEncryption},
+		{suite.HashAlgorithm, cryptography.CipherSuiteDigest},
+		{suite.AuthAlgorithm, cryptography.CipherSuiteAuthentication},
 	}
-	if cs.EncAlgorithm != "" && cs.EncAlgorithm != "-" {
-		enc := strings.TrimSpace(cs.EncAlgorithm)
-		if _, ok := seen[enc]; !ok {
-			algs = append(algs, enc)
-			seen[enc] = struct{}{}
+	algorithms := make([]cryptography.CipherSuiteAlgorithm, 0, len(sources))
+	byName := make(map[string]int, len(sources))
+	for _, source := range sources {
+		if source.name == "" || source.name == "-" ||
+			(source.role == cryptography.CipherSuiteAuthentication && source.name == "anon") {
+			continue
 		}
-	}
-	if cs.HashAlgorithm != "" && cs.HashAlgorithm != "-" {
-		hash := strings.TrimSpace(cs.HashAlgorithm)
-		if _, ok := seen[hash]; !ok {
-			algs = append(algs, hash)
-			seen[hash] = struct{}{}
+		name := strings.TrimSpace(source.name)
+		if index, found := byName[name]; found {
+			algorithms[index].Roles = append(algorithms[index].Roles, source.role)
+			continue
 		}
+		byName[name] = len(algorithms)
+		algorithms = append(algorithms, cryptography.CipherSuiteAlgorithm{
+			Algorithm:  describeAlgorithm(name),
+			SourceName: name,
+			Roles:      []cryptography.CipherSuiteRole{source.role},
+		})
 	}
-	if cs.AuthAlgorithm != "" && cs.AuthAlgorithm != "-" && cs.AuthAlgorithm != "anon" {
-		auth := strings.TrimSpace(cs.AuthAlgorithm)
-		if _, ok := seen[auth]; !ok {
-			algs = append(algs, auth)
-			seen[auth] = struct{}{}
-		}
+	return algorithms
+}
+
+// The cipher-suite database uses these aliases for algorithms and their variants.
+var tlsAlgorithmsByName = map[string]cryptography.Algorithm{
+	// Key exchange and authentication.
+	"DH":    {Family: "FFDH", Variant: "DH"},
+	"DHE":   {Family: "FFDH", Variant: "DHE"},
+	"ECDH":  {Family: cryptography.FamilyECDH, Variant: "ECDH"},
+	"ECDHE": {Family: cryptography.FamilyECDH, Variant: "ECDHE"},
+	"SRP":   {Family: "SRP"},
+
+	// Symmetric encryption and authenticated encryption.
+	"3DES EDE CBC":      cryptography.NewBlockCipher("DES-EDE3-CBC", cryptography.FamilyTripleDES, 0, cryptography.CBC),
+	"AES 128 CBC":       cryptography.NewAES(128, cryptography.CBC),
+	"AES 128 CCM":       cryptography.NewAES(128, cryptography.CCM),
+	"AES 128 CCM 8":     aesCCM8(128),
+	"AES 128 GCM":       cryptography.NewAES(128, cryptography.GCM),
+	"AES 256 CBC":       cryptography.NewAES(256, cryptography.CBC),
+	"AES 256 CCM":       cryptography.NewAES(256, cryptography.CCM),
+	"AES 256 CCM 8":     aesCCM8(256),
+	"AES 256 GCM":       cryptography.NewAES(256, cryptography.GCM),
+	"ARIA 128 CBC":      {Family: "ARIA", KeyLengthBits: 128, Mode: cryptography.CBC},
+	"ARIA 128 GCM":      {Family: "ARIA", KeyLengthBits: 128, Mode: cryptography.GCM},
+	"ARIA 256 CBC":      {Family: "ARIA", KeyLengthBits: 256, Mode: cryptography.CBC},
+	"ARIA 256 GCM":      {Family: "ARIA", KeyLengthBits: 256, Mode: cryptography.GCM},
+	"CAMELLIA 128 CBC":  {Family: "CAMELLIA", KeyLengthBits: 128, Mode: cryptography.CBC},
+	"CAMELLIA 128 GCM":  {Family: "CAMELLIA", KeyLengthBits: 128, Mode: cryptography.GCM},
+	"CAMELLIA 256 CBC":  {Family: "CAMELLIA", KeyLengthBits: 256, Mode: cryptography.CBC},
+	"CAMELLIA 256 GCM":  {Family: "CAMELLIA", KeyLengthBits: 256, Mode: cryptography.GCM},
+	"CHACHA20 POLY1305": {Family: cryptography.FamilyChaCha20, Variant: "Poly1305", KeyLengthBits: 256, TagLengthBits: 128},
+	"DES CBC":           cryptography.NewBlockCipher("DES-CBC", cryptography.FamilyDES, 56, cryptography.CBC),
+	"DES CBC 40":        {Family: cryptography.FamilyDES, KeyLengthBits: 40, Mode: cryptography.CBC},
+	"DES40 CBC":         {Family: cryptography.FamilyDES, KeyLengthBits: 40, Mode: cryptography.CBC},
+	"IDEA CBC":          {Family: "IDEA", KeyLengthBits: 128, Mode: cryptography.CBC},
+	"RC2 CBC 40":        {Family: cryptography.FamilyRC2, KeyLengthBits: 40, Mode: cryptography.CBC},
+	"RC4 128":           {Family: cryptography.FamilyRC4, KeyLengthBits: 128},
+	"RC4 40":            {Family: cryptography.FamilyRC4, KeyLengthBits: 40},
+	"SEED CBC":          {Family: "SEED", KeyLengthBits: 128, Mode: cryptography.CBC},
+	"SM4 CCM":           {Family: "SM4", KeyLengthBits: 128, Mode: cryptography.CCM},
+	"SM4 GCM":           {Family: "SM4", KeyLengthBits: 128, Mode: cryptography.GCM},
+}
+
+var tlsSignatureAliases = map[string]string{
+	"RSA":     "RSA",
+	"DSS":     "DSA",
+	"ECDSA":   "ECDSA",
+	"SHA RSA": "SHA1-RSA",
+	"SHA DSS": "DSA-SHA1",
+}
+
+func lookupTLSAlgorithm(name string) cryptography.Algorithm {
+	// Resolve the database's signature and digest labels against shared definitions.
+	if signature, found := tlsSignatureAliases[name]; found {
+		algorithm, _ := cryptography.LookupSignatureByName(signature)
+		return algorithm
 	}
-	return algs
+	if name == "SHA" {
+		name = "SHA1"
+	}
+	if digest, found := cryptography.LookupDigestByName(name); found {
+		return digest
+	}
+
+	return tlsAlgorithmsByName[name].Clone()
+}
+
+func aesCCM8(keyLengthBits int) cryptography.Algorithm {
+	cipher := cryptography.NewAES(keyLengthBits, cryptography.CCM)
+	cipher.TagLengthBits = 64
+	return cipher
 }
 
 func describeAlgorithm(name string) cryptography.Algorithm {
 	upper := strings.ToUpper(name)
-	algorithm := cryptography.Algorithm{Name: normalizedAlgoName(upper)}
+	algorithm := lookupTLSAlgorithm(upper)
 
-	// Infer the primitive and details associated with the registered algorithm name.
+	// Keep the display and basic fields currently emitted by the TLS mapper.
+	algorithm.Name = normalizedAlgoName(upper)
+	algorithm.Primitive = ""
+	algorithm.ParameterSet = ""
+	algorithm.OID = ""
 	switch {
 	case strings.HasPrefix(upper, "AES"):
 		algorithm.Primitive = cryptography.BlockCipher
