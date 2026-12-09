@@ -38,7 +38,7 @@ import (
 // Output:
 //   - algoComps: algorithm components referenced by the cipher suites (deduplicated, deterministic order).
 //   - proto: TLS protocol component (nil if no recognized suites).
-//   - depMap: dependencies mapping (protocol → algorithms; signature → hash heuristic).
+//   - depMap: dependencies from the protocol to its algorithms.
 func BuildTLSProtocolComponents(version string, suiteNames []string, srcPath string) ([]cdx.Component, *cdx.Component, map[cdx.BOMReference][]string) {
 	// Load DB lazily
 	if err := loadCipherSuitesDB(); err != nil {
@@ -113,23 +113,12 @@ func BuildTLSProtocolComponents(version string, suiteNames []string, srcPath str
 		Evidence: &cdx.Evidence{Occurrences: &[]cdx.EvidenceOccurrence{{Location: srcPath}}},
 	}
 
-	// dependencies: protocol depends on all algorithms; and the composed signature depends on hash if applicable
+	// Link the protocol to the algorithm components created for its cipher suites.
 	depMap := make(map[cdx.BOMReference][]string)
 	if len(refOrder) > 0 {
 		depMap[protoRef] = make([]string, 0, len(refOrder))
 		for _, r := range refOrder {
 			depMap[protoRef] = append(depMap[protoRef], string(r))
-		}
-	}
-	// add signature->hash dependency heuristically
-	for _, comp := range algoComps {
-		if comp.CryptoProperties != nil && comp.CryptoProperties.AlgorithmProperties != nil {
-			if strings.Contains(strings.ToUpper(comp.Name), "WITH") {
-				parts := strings.Split(strings.ToUpper(comp.Name), "WITH")
-				if len(parts) >= 1 {
-					depMap[cdx.BOMReference(comp.BOMRef)] = append(depMap[cdx.BOMReference(comp.BOMRef)], uuid.New().String())
-				}
-			}
 		}
 	}
 
@@ -148,9 +137,9 @@ var (
 )
 
 type cipherDB struct {
-	Ciphersuites   []map[string]cipherSuite `json:"ciphersuites"`
-	byName         map[string]*cipherSuite
-	byOpenSSLName  map[string]string
+	Ciphersuites  []map[string]cipherSuite `json:"ciphersuites"`
+	byName        map[string]*cipherSuite
+	byOpenSSLName map[string]string
 }
 
 type cipherSuite struct {

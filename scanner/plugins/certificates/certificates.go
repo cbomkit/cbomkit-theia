@@ -57,15 +57,15 @@ func NewCertificatePlugin() (plugins.Plugin, error) {
 }
 
 func (plugin *Plugin) UpdateBOM16(fs filesystem.Filesystem, bom *cdx.BOM) error {
-	return plugin.updateBOM(fs, bom)
+	return plugin.updateBOM(fs, bom, cyclonedx.BOMVersion16)
 }
 
 func (plugin *Plugin) UpdateBOM17(fs filesystem.Filesystem, bom *cdx.BOM) error {
-	return plugin.updateBOM(fs, bom)
+	return plugin.updateBOM(fs, bom, cyclonedx.BOMVersion17)
 }
 
 // updateBOM adds the certificates found in the filesystem.
-func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
+func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version cyclonedx.BOMVersion) error {
 	var certificates []*x509.CertificateWithMetadata
 
 	// Set GODEBUG to allow negative serial numbers (see https://github.com/golang/go/commit/db13584baedce4909915cb4631555f6dbd7b8c38)
@@ -139,6 +139,51 @@ func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 			log.WithField("path", cert.Path()).WithError(err).Warn("Skipping certificate")
 			continue
 		}
+
+		// Select field names and relationships for the output version.
+		switch version {
+		case cyclonedx.BOMVersion16:
+			// The X.509 builder already uses the 1.6 representation.
+		case cyclonedx.BOMVersion17:
+			for _, component := range *components {
+				crypto := component.CryptoProperties
+				if crypto == nil {
+					continue
+				}
+
+				// Use the registered 1.7 name for Ed25519.
+				if algorithm := crypto.AlgorithmProperties; algorithm != nil && algorithm.Curve == "Ed25519" {
+					algorithm.EllipticCurve = "other/Ed25519"
+					algorithm.Curve = ""
+				}
+
+				// Link the certificate to its identified signature algorithm and public key.
+				if certificate := crypto.CertificateProperties; certificate != nil {
+					var related []cdx.RelatedCryptographicAsset
+					if ref := certificate.SignatureAlgorithmRef; ref != "" {
+						related = append(related, cdx.RelatedCryptographicAsset{Type: "algorithm", Ref: string(ref)})
+					}
+					if ref := certificate.SubjectPublicKeyRef; ref != "" {
+						related = append(related, cdx.RelatedCryptographicAsset{Type: "publicKey", Ref: string(ref)})
+					}
+					if len(related) > 0 {
+						certificate.RelatedCryptographicAssets = &related
+					}
+					certificate.SignatureAlgorithmRef = ""
+					certificate.SubjectPublicKeyRef = ""
+					certificate.CertificateFileExtension = certificate.CertificateExtension
+					certificate.CertificateExtension = ""
+				}
+
+				// Link the public key material to its generating algorithm.
+				if material := crypto.RelatedCryptoMaterialProperties; material != nil && material.AlgorithmRef != "" {
+					material.RelatedCryptographicAssets = &[]cdx.RelatedCryptographicAsset{{Type: "algorithm", Ref: string(material.AlgorithmRef)}}
+					material.AlgorithmRef = ""
+				}
+			}
+		}
+
+		// Append the generated assets and their dependencies to the submitted BOM.
 		cyclonedx.AddComponents(bom, *components)
 		cyclonedx.AddDependencies(bom, *dependencyMap)
 	}

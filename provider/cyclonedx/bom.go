@@ -59,8 +59,8 @@ func NewBOMWithMetadata(version BOMVersion) (*cdx.BOM, error) {
 
 	// Initialize the schema identifiers and metadata for the selected version.
 	return &cdx.BOM{
-		JSONSchema:   "http://cyclonedx.org/schema/bom-" + string(version) + ".schema.json",
-		XMLNS:        "http://cyclonedx.org/schema/bom/" + string(version),
+		JSONSchema:   schemaURL(version),
+		XMLNS:        schemaBaseURL + "bom/" + string(version),
 		BOMFormat:    cdx.BOMFormat,
 		SpecVersion:  specVersion,
 		Version:      1,
@@ -71,16 +71,14 @@ func NewBOMWithMetadata(version BOMVersion) (*cdx.BOM, error) {
 	}, nil
 }
 
-// WriteBOM Write bom to the file
+// WriteBOM validates and writes a CycloneDX JSON BOM.
 func WriteBOM(bom *cdx.BOM, writer io.Writer) error {
-	// Encode the BOM
-	err := cdx.NewBOMEncoder(writer, cdx.BOMFileFormatJSON).
-		SetPretty(true).
-		Encode(bom)
+	// Convert the SDK model to the JSON value that will be validated and written.
+	value, err := bomJSON(bom)
 	if err != nil {
 		return err
 	}
-	return nil
+	return writeBOMJSON(writer, BOMVersion(bom.SpecVersion.String()), value)
 }
 
 // AddComponents Add components to the given bom
@@ -112,7 +110,10 @@ func ParseBOM(bomReader io.Reader) (*cdx.BOM, error) {
 	if err != nil {
 		return new(cdx.BOM), err
 	}
+	return parseBOM(bomBytes)
+}
 
+func parseBOM(bomBytes []byte) (*cdx.BOM, error) {
 	// Decode the raw version alongside the SDK model so unsupported versions can be reported by name.
 	var input struct {
 		cdx.BOM
@@ -124,16 +125,20 @@ func ParseBOM(bomReader io.Reader) (*cdx.BOM, error) {
 	}
 
 	// Populate the SDK version only after confirming Theia supports it.
-	input.BOM.SpecVersion, err = input.SpecVersion.specVersion()
+	version, err := input.SpecVersion.specVersion()
 	if err != nil {
 		return new(cdx.BOM), err
 	}
+	input.BOM.SpecVersion = version
 	return &input.BOM, nil
 }
 
 func dependencyMapToStructSlice(dependencyMap map[cdx.BOMReference][]string) []cdx.Dependency {
 	dependencies := make([]cdx.Dependency, 0)
 	for ref, dependsOn := range dependencyMap {
+		if dependsOn == nil {
+			dependsOn = []string{}
+		}
 		dependencies = append(dependencies, cdx.Dependency{
 			Ref:          string(ref),
 			Dependencies: &dependsOn,
@@ -146,7 +151,10 @@ func mergeDependencyStructSlice(a []cdx.Dependency, b []cdx.Dependency) []cdx.De
 	for _, bStruct := range b {
 		i := indexBomRefInDependencySlice(a, cdx.BOMReference(bStruct.Ref))
 		if i != -1 {
-			// Merge
+			// A submitted dependency can omit dependsOn.
+			if a[i].Dependencies == nil {
+				a[i].Dependencies = &[]string{}
+			}
 			for _, s := range *bStruct.Dependencies {
 				if !slices.Contains(*a[i].Dependencies, s) {
 					*a[i].Dependencies = append(*a[i].Dependencies, s)

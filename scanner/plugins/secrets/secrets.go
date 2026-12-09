@@ -29,6 +29,7 @@ import (
 	"github.com/cbomkit/cbomkit-theia/scanner/plugins"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
+	"github.com/google/uuid"
 	gitleaksConfig "github.com/zricethezav/gitleaks/v8/config"
 	"github.com/zricethezav/gitleaks/v8/detect"
 	"github.com/zricethezav/gitleaks/v8/report"
@@ -417,10 +418,12 @@ func (finding findingWithMetadata) getPEMPublicKeyComponent() ([]cdx.Component, 
 }
 
 func (finding findingWithMetadata) getGenericSecretComponent() cdx.Component {
+	// Give separate matches distinct references even when they share a rule and source line.
 	return cdx.Component{
 		Name:        finding.RuleID,
 		Description: finding.Description,
 		Type:        cdx.ComponentTypeCryptographicAsset,
+		BOMRef:      uuid.NewString(),
 		CryptoProperties: &cdx.CryptoProperties{
 			AssetType: cdx.CryptoAssetTypeRelatedCryptoMaterial,
 			RelatedCryptoMaterialProperties: &cdx.RelatedCryptoMaterialProperties{

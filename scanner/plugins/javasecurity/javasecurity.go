@@ -92,8 +92,10 @@ func (plugin *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 		return err
 	}
 
-	for _, component := range *bom.Components {
-		err := javaSecurityFile.updateComponent(&component, bom.Components)
+	// Append restriction properties to the components in the BOM.
+	for i := range *bom.Components {
+		component := &(*bom.Components)[i]
+		err := javaSecurityFile.updateComponent(component, bom.Components)
 		if err != nil {
 			log.WithError(err).Warnf("Error while updating component %v", component.Name)
 			continue

@@ -17,6 +17,7 @@
 package cyclonedx
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"strings"
@@ -25,6 +26,26 @@ import (
 	cdx "github.com/CycloneDX/cyclonedx-go"
 	"github.com/stretchr/testify/require"
 )
+
+func TestWriteBOMRejectsInvalidOutputBeforeWriting(t *testing.T) {
+	// A field added in 1.7 must fail validation if it reaches a 1.6 BOM.
+	bom, err := NewBOMWithMetadata(BOMVersion16)
+	require.NoError(t, err)
+	AddComponents(bom, []cdx.Component{{
+		Type: cdx.ComponentTypeCryptographicAsset,
+		Name: "Ed25519",
+		CryptoProperties: &cdx.CryptoProperties{
+			AssetType:           cdx.CryptoAssetTypeAlgorithm,
+			AlgorithmProperties: &cdx.CryptoAlgorithmProperties{EllipticCurve: "other/Ed25519"},
+		},
+	}})
+
+	// A validation failure must leave stdout untouched.
+	var output bytes.Buffer
+	err = WriteBOM(bom, &output)
+	require.ErrorContains(t, err, "CycloneDX 1.6 schema validation failed at /components/0/cryptoProperties/algorithmProperties")
+	require.Empty(t, output.String())
+}
 
 var testfileFolder = "./testfiles"
 

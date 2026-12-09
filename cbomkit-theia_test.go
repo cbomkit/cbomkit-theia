@@ -82,9 +82,19 @@ func TestMLDSACertificates(t *testing.T) {
 		if component.CryptoProperties == nil || component.CryptoProperties.AssetType != cdx.CryptoAssetTypeCertificate {
 			continue
 		}
-		signatureAlgorithm := cyclonedx.GetByBomRef(component.CryptoProperties.CertificateProperties.SignatureAlgorithmRef, bom.Components)
-		if assert.NotNil(t, signatureAlgorithm) {
-			collectedSignatureAlgorithms[signatureAlgorithm.Name] = true
+		// The fresh 1.7 BOM links signature algorithms through related crypto assets.
+		related := component.CryptoProperties.CertificateProperties.RelatedCryptographicAssets
+		if !assert.NotNil(t, related) {
+			continue
+		}
+		for _, asset := range *related {
+			if asset.Type != "algorithm" {
+				continue
+			}
+			algorithm := cyclonedx.GetByBomRef(cdx.BOMReference(asset.Ref), bom.Components)
+			if assert.NotNil(t, algorithm) {
+				collectedSignatureAlgorithms[algorithm.Name] = true
+			}
 		}
 	}
 	assert.Equal(t, map[string]bool{"ML-DSA-44": true, "ML-DSA-65": true, "ML-DSA-87": true}, collectedSignatureAlgorithms)

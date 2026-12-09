@@ -83,10 +83,11 @@ func RunScan(params ParameterStruct) error {
 
 func runScan(bomFilePath string, newBOMVersion cyclonedx.BOMVersion, fs filesystem.Filesystem, target io.Writer) error {
 	// Select the version from the submitted or freshly created BOM before initializing plugins.
-	bom, err := loadBOM(bomFilePath, newBOMVersion)
+	document, err := loadBOM(bomFilePath, newBOMVersion)
 	if err != nil {
 		return err
 	}
+	bom := document.BOM
 	version := cyclonedx.BOMVersion(bom.SpecVersion.String())
 
 	// Initialize the configured plugins for this scan.
@@ -116,13 +117,24 @@ func runScan(bomFilePath string, newBOMVersion cyclonedx.BOMVersion, fs filesyst
 		return err
 	}
 	scan.addMetadata(newBom)
-	return cyclonedx.WriteBOM(newBom, target)
+	if bomFilePath != "" {
+		// An omitted BOM revision defaults to 1 before enrichment increments it.
+		if newBom.Version == 0 {
+			newBom.Version = 1
+		}
+		newBom.Version++
+	}
+	return document.Write(target)
 }
 
-func loadBOM(bomFilePath string, newBOMVersion cyclonedx.BOMVersion) (*cdx.BOM, error) {
+func loadBOM(bomFilePath string, newBOMVersion cyclonedx.BOMVersion) (*cyclonedx.BOMDocument, error) {
 	// Apply the requested version when creating a fresh BOM.
 	if bomFilePath == "" {
-		return cyclonedx.NewBOMWithMetadata(newBOMVersion)
+		bom, err := cyclonedx.NewBOMWithMetadata(newBOMVersion)
+		if err != nil {
+			return nil, err
+		}
+		return &cyclonedx.BOMDocument{BOM: bom}, nil
 	}
 
 	// Read the version declared in the submitted BOM.
@@ -133,7 +145,7 @@ func loadBOM(bomFilePath string, newBOMVersion cyclonedx.BOMVersion) (*cdx.BOM, 
 	}
 	defer bomReader.Close()
 
-	return cyclonedx.ParseBOM(bomReader)
+	return cyclonedx.ReadBOMDocument(bomReader)
 }
 
 // scanner is used internally to represent a single scanner with several plugins (e.g. java.security plugin) scanning a single filesystem (e.g. a docker image layer)
@@ -146,7 +158,7 @@ func (scanner *scanner) scan(bom *cdx.BOM, fs filesystem.Filesystem, version cyc
 	// Give plugins a component list to update when the input omits it.
 	if bom.Components == nil {
 		log.Warn("No BOM provided or provided BOM does not have any components, this scan will only add components")
-		bom.Components = new([]cdx.Component)
+		bom.Components = &[]cdx.Component{}
 	}
 
 	// Sort the plugins based on the plugin type
@@ -185,12 +197,21 @@ func newScanner(plugins []pluginpackage.Plugin) scanner {
 
 // Add Metadata to the BOM
 func (scanner *scanner) addMetadata(bom *cdx.BOM) {
+	// Initialize tool metadata when the submitted BOM did not include it.
 	if bom.Metadata == nil {
 		bom.Metadata = new(cdx.Metadata)
 	}
 	if bom.Metadata.Tools == nil {
 		bom.Metadata.Tools = new(cdx.ToolsChoice)
 	}
+
+	// Append to the legacy array when it was used by the input BOM.
+	if tools := bom.Metadata.Tools.Tools; tools != nil {
+		*tools = append(*tools, cdx.Tool{Vendor: "PQCA", Name: "cbomkit-theia", Version: Version})
+		return
+	}
+
+	// Record the scanner and its plugins as a service for the object representation.
 	if bom.Metadata.Tools.Services == nil {
 		services := make([]cdx.Service, 0, 1)
 		bom.Metadata.Tools.Services = &services

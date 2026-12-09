@@ -49,15 +49,15 @@ func (*Plugin) GetExplanation() string {
 func (*Plugin) GetType() plugins.PluginType { return plugins.PluginTypeAppend }
 
 func (p *Plugin) UpdateBOM16(fs filesystem.Filesystem, bom *cdx.BOM) error {
-	return p.updateBOM(fs, bom)
+	return p.updateBOM(fs, bom, provcdx.BOMVersion16)
 }
 
 func (p *Plugin) UpdateBOM17(fs filesystem.Filesystem, bom *cdx.BOM) error {
-	return p.updateBOM(fs, bom)
+	return p.updateBOM(fs, bom, provcdx.BOMVersion17)
 }
 
 // updateBOM walks the filesystem and adds components for the OpenSSL configuration files it finds.
-func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
+func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version provcdx.BOMVersion) error {
 	found := make([]configFinding, 0)
 	if err := fs.WalkDir(func(path string) error {
 		if isOpenSSLConf(path) {
@@ -150,9 +150,27 @@ func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 			if len(algoComps) == 0 && (protoComp == nil) {
 				continue
 			}
-			// Add algorithms first, then protocol
+			// Add algorithms first, then format the protocol references for the output version.
 			components = append(components, algoComps...)
 			if protoComp != nil {
+				switch version {
+				case provcdx.BOMVersion16:
+					// The TLS builder already uses the 1.6 representation.
+				case provcdx.BOMVersion17:
+					protocol := protoComp.CryptoProperties.ProtocolProperties
+					if refs := protocol.CryptoRefArray; refs != nil {
+						var related []cdx.RelatedCryptographicAsset
+						for _, ref := range *refs {
+							if ref != "" {
+								related = append(related, cdx.RelatedCryptographicAsset{Type: "algorithm", Ref: string(ref)})
+							}
+						}
+						if len(related) > 0 {
+							protocol.RelatedCryptographicAssets = &related
+						}
+						protocol.CryptoRefArray = nil
+					}
+				}
 				components = append(components, *protoComp)
 			}
 			// Add dependencies if any
@@ -165,11 +183,7 @@ func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 	// Keep deterministic order in BOM
 	sort.Slice(components, func(i, j int) bool { return components[i].BOMRef < components[j].BOMRef })
 
-	if bom.Components == nil {
-		comps := make([]cdx.Component, 0, len(components))
-		bom.Components = &comps
-	}
-	*bom.Components = append(*bom.Components, components...)
+	provcdx.AddComponents(bom, components)
 	return nil
 }
 

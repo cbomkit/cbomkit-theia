@@ -18,15 +18,19 @@ package certificates
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
 	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
@@ -304,6 +308,32 @@ func readCertificateDER(t *testing.T, path string) []byte {
 		t.Fatal("no PEM block in " + path)
 	}
 	return block.Bytes
+}
+
+func TestBOM17UsesRegisteredCurve(t *testing.T) {
+	// Scan a synthetic Ed25519 certificate through the 1.7 entry point.
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	certificate := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "Test Ed25519"},
+		NotBefore:    time.Unix(0, 0),
+		NotAfter:     time.Unix(86400, 0),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, publicKey, privateKey)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ed25519.der"), der, 0o600))
+
+	bom, err := cyclonedx.NewBOMWithMetadata(cyclonedx.BOMVersion17)
+	require.NoError(t, err)
+	require.NoError(t, (&Plugin{}).UpdateBOM17(filesystem.NewPlainFilesystem(dir), bom))
+
+	// Validate the registered name against the embedded 1.7 cryptography schema.
+	var output bytes.Buffer
+	require.NoError(t, cyclonedx.WriteBOM(bom, &output))
+	require.Contains(t, output.String(), `"ellipticCurve": "other/Ed25519"`)
+	require.NotContains(t, output.String(), `"curve":`)
 }
 
 func TestMalformedEd25519SignatureParameters(t *testing.T) {
