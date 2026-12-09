@@ -35,6 +35,11 @@ jobs:
         go clean -modcache
         go mod download -x
         go mod verify
+    - name: Check dependency licenses
+      run: |
+        go install github.com/google/go-licenses/v2@v2.0.1
+        GOROOT=$(go env GOROOT) go-licenses check ./... \
+          --allowed_licenses=Apache-2.0,MIT,BSD-2-Clause,BSD-3-Clause,BSD-0-Clause,ISC,MPL-2.0,CC0-1.0
     - name: Build and Test
       run: |
         go build -ldflags "-X github.com/cbomkit/cbomkit-theia/scanner.Version=${{github.ref_name}}" -v ./...
