@@ -16,6 +16,8 @@
 
 package cryptography
 
+import "crypto/ed25519"
+
 // Key describes detected key material. PublicDER holds the DER-encoded
 // SubjectPublicKeyInfo for a public key. The model never holds private key bytes.
 type Key struct {
@@ -37,4 +39,33 @@ type KeyFinding struct {
 type KeyEncryption struct {
 	Cipher Algorithm
 	KDF    *Algorithm
+}
+
+// NewEd25519 describes the Ed25519 signature algorithm.
+func NewEd25519() Algorithm {
+	return Algorithm{
+		Name:                   "Ed25519",
+		Family:                 FamilyEdDSA,
+		Variant:                "Ed25519",
+		Primitive:              Signature,
+		Curve:                  CurveEd25519,
+		Functions:              []Function{Keygen, Sign, Verify},
+		PublicKeyBytes:         ed25519.PublicKeySize,
+		ParametersMustBeAbsent: true,
+	}
+}
+
+// NewECDH describes ECDH for a named curve.
+func NewECDH(curve Curve) Algorithm {
+	// Record the XDH variant or the field size of the named curve.
+	algorithm := Algorithm{Name: "ECDH", Family: FamilyECDH, Curve: curve}
+	switch curve {
+	case CurveX25519:
+		algorithm.Variant = "X25519"
+	case CurveX448:
+		algorithm.Variant = "X448"
+	default:
+		algorithm.KeyLengthBits = curve.FieldSizeBits()
+	}
+	return algorithm
 }

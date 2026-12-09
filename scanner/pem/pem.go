@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"encoding/pem"
 	goerrors "errors"
 	"fmt"
@@ -99,7 +100,19 @@ func describeOpenSSHEncryption(keyBytes []byte) cryptography.KeyFinding {
 	}
 
 	// Describe the protection and the public key recorded in the header.
-	encryption := cryptography.DescribeOpenSSHEncryption(header.CipherName, header.KdfName)
+	encryption := describeOpenSSHAlgorithms(header.CipherName, header.KdfName)
+	if encryption.KDF.Family == cryptography.FamilyBcrypt {
+		var options struct {
+			Salt   string
+			Rounds uint32
+		}
+		if err := ssh.Unmarshal([]byte(header.KdfOpts), &options); err == nil && options.Rounds > 0 {
+			encryption.KDF.KDF = &cryptography.KDFParameters{
+				Iterations:      uint64(options.Rounds),
+				SaltLengthBytes: len(options.Salt),
+			}
+		}
+	}
 	finding := cryptography.KeyFinding{Encryption: &encryption}
 	if public := describeOpenSSHPublicKey(header.PubKey); public != nil {
 		finding.Keys = []cryptography.Key{*public}
@@ -231,8 +244,12 @@ func describeLegacyEncryption(headers map[string]string) *cryptography.KeyEncryp
 	}
 
 	// The optional DEK-Info header puts the cipher name before the IV.
-	cipherName, _, _ := strings.Cut(headers["DEK-Info"], ",")
-	return &cryptography.KeyEncryption{Cipher: cryptography.DescribeLegacyPEMCipher(cipherName)}
+	cipherName, iv, _ := strings.Cut(headers["DEK-Info"], ",")
+	cipher := describeLegacyPEMCipher(cipherName)
+	if decoded, err := hex.DecodeString(iv); err == nil {
+		cipher.IVLengthBytes = len(decoded)
+	}
+	return &cryptography.KeyEncryption{Cipher: cipher}
 }
 
 // pkcs8EncryptedPrivateKeyInfo mirrors PKCS8's EncryptedPrivateKeyInfo (RFC 5958 §3): SEQUENCE {
@@ -264,7 +281,17 @@ func describePKCS8Encryption(der []byte) *cryptography.KeyEncryption {
 		return unknownEncryption("PKCS#8 encrypted private key")
 	}
 	oid := info.Algorithm.Algorithm.String()
-	if scheme, ok := cryptography.LookupLegacyPBE(oid); ok {
+	if scheme, ok := cryptography.LookupPBEScheme(oid); ok {
+		var params struct {
+			Salt       []byte
+			Iterations int
+		}
+		if _, err := asn1.Unmarshal(info.Algorithm.Parameters.FullBytes, &params); err == nil && params.Iterations > 0 {
+			scheme.KDF.KDF = &cryptography.KDFParameters{
+				Iterations:      uint64(params.Iterations),
+				SaltLengthBytes: len(params.Salt),
+			}
+		}
 		return &scheme
 	}
 
@@ -272,7 +299,7 @@ func describePKCS8Encryption(der []byte) *cryptography.KeyEncryption {
 	if oid == cryptography.PBES2OID {
 		return describePBES2(info.Algorithm.Parameters.FullBytes)
 	}
-	if algorithm, ok := cryptography.LookupPasswordAlgorithm(oid); ok {
+	if algorithm, ok := lookupPasswordAlgorithm(oid); ok {
 		return unknownEncryption(algorithm.Name)
 	}
 	return unknownEncryption(fmt.Sprintf("PKCS#8 encrypted private key (%s)", oid))
@@ -290,30 +317,111 @@ func describePBES2(params []byte) *cryptography.KeyEncryption {
 		return unknownEncryption("PBES2")
 	}
 
-	// Read PBKDF2's optional PRF before resolving the algorithm identifiers.
-	kdfOID := scheme.KDF.Algorithm.String()
-	var prfOID string
-	if kdfOID == cryptography.PBKDF2OID {
-		prfOID = pbkdf2PRFOID(scheme.KDF.Parameters.FullBytes)
+	// Resolve the cipher OID and retain the label of an unknown cipher.
+	cipherOID := scheme.Cipher.Algorithm.String()
+	cipher, found := cryptography.LookupAlgorithm(cipherOID)
+	if !found || cipher.Primitive != cryptography.BlockCipher {
+		cipher = cryptography.Algorithm{Name: cipherOID, Primitive: cryptography.Unknown}
 	}
+	describePBES2CipherParameters(&cipher, scheme.Cipher.Parameters.FullBytes)
 
-	encryption := cryptography.DescribePBES2Encryption(scheme.Cipher.Algorithm.String(), kdfOID, prfOID)
-	return &encryption
+	// Resolve the KDF and attach the parameters from its identifier.
+	kdfOID := scheme.KDF.Algorithm.String()
+	kdf, found := lookupPasswordAlgorithm(kdfOID)
+	if !found {
+		kdf = cryptography.Algorithm{Name: kdfOID}
+	}
+	kdf.Primitive = cryptography.KeyDerivation
+	switch kdfOID {
+	case cryptography.PBKDF2OID:
+		prfOID, parameters := describePBKDF2Parameters(scheme.KDF.Parameters.FullBytes)
+		if parameters == nil {
+			break
+		}
+		prf, found := lookupPasswordAlgorithm(prfOID)
+		if !found {
+			prf = cryptography.Algorithm{Name: prfOID, OID: prfOID}
+		}
+		parameters.PRF = prf
+		kdf.Name += "-" + prf.Name
+		kdf.KDF = parameters
+	case cryptography.ScryptOID:
+		kdf.KDF = describeScryptParameters(scheme.KDF.Parameters.FullBytes)
+	}
+	return &cryptography.KeyEncryption{Cipher: cipher, KDF: &kdf}
 }
 
-// pbkdf2PRFOID returns the explicit PRF or RFC 8018's default for an omitted PRF.
-func pbkdf2PRFOID(der []byte) string {
+func lookupPasswordAlgorithm(oid string) (cryptography.Algorithm, bool) {
+	algorithm, found := cryptography.LookupAlgorithm(oid)
+	return algorithm, found && (oid == cryptography.PBES2OID || algorithm.Primitive == cryptography.KeyDerivation ||
+		algorithm.Primitive == cryptography.MessageAuthentication)
+}
+
+// describePBKDF2Parameters returns the PRF OID and the known lengths and iteration count.
+func describePBKDF2Parameters(der []byte) (string, *cryptography.KDFParameters) {
 	// Leave the PRF unknown when the parameters cannot be decoded.
 	var params pbkdf2Params
 	if _, err := asn1.Unmarshal(der, &params); err != nil {
 		log.WithError(err).Debug("Could not parse PBKDF2-params; omitting PRF from KDF name")
-		return ""
+		return "", nil
 	}
 
-	if len(params.PRF.Algorithm) == 0 {
-		return cryptography.HMACSHA1OID
+	// The salt may be specified directly or by an algorithm identifier (RFC 8018).
+	parameters := &cryptography.KDFParameters{
+		Iterations:            uint64(max(params.IterationCount, 0)),
+		DerivedKeyLengthBytes: max(params.KeyLength, 0),
 	}
-	return params.PRF.Algorithm.String()
+	if params.Salt.Class == asn1.ClassUniversal && params.Salt.Tag == asn1.TagOctetString {
+		parameters.SaltLengthBytes = len(params.Salt.Bytes)
+	}
+	prfOID := cryptography.HMACSHA1OID
+	if len(params.PRF.Algorithm) != 0 {
+		prfOID = params.PRF.Algorithm.String()
+	}
+	return prfOID, parameters
+}
+
+func describeScryptParameters(der []byte) *cryptography.KDFParameters {
+	// The scrypt parameter sequence specifies N, r, p, and an optional key length.
+	var params struct {
+		Salt            []byte
+		Cost            int
+		BlockSize       int
+		Parallelization int
+		KeyLength       int `asn1:"optional"`
+	}
+	if _, err := asn1.Unmarshal(der, &params); err != nil {
+		return nil
+	}
+
+	return &cryptography.KDFParameters{
+		SaltLengthBytes:       len(params.Salt),
+		Cost:                  max(params.Cost, 0),
+		BlockSize:             max(params.BlockSize, 0),
+		Parallelization:       max(params.Parallelization, 0),
+		DerivedKeyLengthBytes: max(params.KeyLength, 0),
+	}
+}
+
+func describePBES2CipherParameters(cipher *cryptography.Algorithm, der []byte) {
+	switch cipher.Mode {
+	case cryptography.CBC, cryptography.CFB, cryptography.OFB:
+		var iv []byte
+		if _, err := asn1.Unmarshal(der, &iv); err == nil {
+			cipher.IVLengthBytes = len(iv)
+		}
+	case cryptography.GCM:
+		var params struct {
+			Nonce          []byte
+			TagLengthBytes int `asn1:"optional,default:12"`
+		}
+		if _, err := asn1.Unmarshal(der, &params); err == nil {
+			cipher.IVLengthBytes = len(params.Nonce)
+			if params.TagLengthBytes >= 12 && params.TagLengthBytes <= 16 {
+				cipher.TagLengthBits = params.TagLengthBytes * 8
+			}
+		}
+	}
 }
 
 func unknownEncryption(name string) *cryptography.KeyEncryption {

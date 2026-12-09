@@ -15,19 +15,23 @@
 
 package cryptography
 
+import "strconv"
+
 const rsaPSSOID = "1.2.840.113549.1.1.10"
 
 var (
-	rsaSignature   = Algorithm{OID: "1.2.840.113549.1.1.1", Name: "RSA", Primitive: Signature, Functions: []Function{Sign}}
-	dsaSignature   = Algorithm{OID: "1.2.840.10040.4.1", Name: "DSA", Primitive: Signature, Functions: []Function{Sign}}
-	ecdsaSignature = Algorithm{OID: "1.2.840.10045.2.1", Name: "ECDSA", Primitive: Signature, Functions: []Function{Sign}}
+	rsaSignature   = Algorithm{OID: "1.2.840.113549.1.1.1", Name: "RSA", Family: FamilyRSA, Primitive: Signature, Functions: []Function{Sign}}
+	dsaSignature   = Algorithm{OID: "1.2.840.10040.4.1", Name: "DSA", Family: FamilyDSA, Primitive: Signature, Functions: []Function{Sign}}
+	ecdsaSignature = Algorithm{OID: "1.2.840.10045.2.1", Name: "ECDSA", Family: FamilyECDSA, Primitive: Signature, Functions: []Function{Sign}}
 
-	md2    = Algorithm{Name: "MD2", Primitive: Hash, ParameterSet: "2", Padding: MD2, Functions: []Function{Digest}}
-	md5    = Algorithm{Name: "MD5", Primitive: Hash, ParameterSet: "5", Functions: []Function{Digest}}
-	sha1   = Algorithm{Name: "SHA1", Primitive: Hash, ParameterSet: "1", Functions: []Function{Digest}}
-	sha256 = Algorithm{Name: "SHA256", Primitive: Hash, ParameterSet: "256", Functions: []Function{Digest}}
-	sha384 = Algorithm{Name: "SHA384", Primitive: Hash, ParameterSet: "384", Functions: []Function{Digest}}
-	sha512 = Algorithm{Name: "SHA512", Primitive: Hash, ParameterSet: "512", Functions: []Function{Digest}}
+	md2    = Algorithm{Name: "MD2", Family: "MD2", DigestLengthBits: 128, Primitive: Hash, ParameterSet: "2", Padding: MD2, Functions: []Function{Digest}}
+	md5    = digestAlgorithm("MD5", "MD5", "5", 128)
+	sha1   = digestAlgorithm("SHA1", FamilySHA1, "1", 160)
+	sha224 = digestAlgorithm("SHA224", FamilySHA2, "224", 224)
+	sha256 = digestAlgorithm("SHA256", FamilySHA2, "256", 256)
+	sha384 = digestAlgorithm("SHA384", FamilySHA2, "384", 384)
+	sha512 = digestAlgorithm("SHA512", FamilySHA2, "512", 512)
+	sm3    = digestAlgorithm("SM3", "SM3", "", 256)
 )
 
 var signaturesByName = map[string]Algorithm{
@@ -50,9 +54,9 @@ var signaturesByName = map[string]Algorithm{
 	"ECDSA-SHA512": signatureWithDigest("1.2.840.10045.4.3.4", "512", "", ecdsaSignature, sha512),
 
 	// RSA-PSS variants share an OID and are selected by the decoded parameters.
-	"SHA256-RSAPSS": signatureWithDigest(rsaPSSOID, "256", PSS, rsaSignature, sha256),
-	"SHA384-RSAPSS": signatureWithDigest(rsaPSSOID, "384", PSS, rsaSignature, sha384),
-	"SHA512-RSAPSS": signatureWithDigest(rsaPSSOID, "512", PSS, rsaSignature, sha512),
+	"SHA256-RSAPSS": rsaPSSSignature(sha256),
+	"SHA384-RSAPSS": rsaPSSSignature(sha384),
+	"SHA512-RSAPSS": rsaPSSSignature(sha512),
 }
 
 // LookupSignatureByName returns the signing primitive or a signature scheme with its parts.
@@ -61,16 +65,54 @@ func LookupSignatureByName(name string) (Algorithm, bool) {
 	if ok {
 		algorithm.Name = name
 	}
-	return cloneAlgorithm(algorithm), ok
+	return algorithm.Clone(), ok
+}
+
+var digestsByName = map[string]Algorithm{
+	"MD2":    md2,
+	"MD5":    md5,
+	"SHA1":   sha1,
+	"SHA224": sha224,
+	"SHA256": sha256,
+	"SHA384": sha384,
+	"SHA512": sha512,
+	"SM3":    sm3,
+}
+
+// LookupDigestByName returns the registered hash and its parameters.
+func LookupDigestByName(name string) (Algorithm, bool) {
+	digest, found := digestsByName[name]
+	return digest.Clone(), found
 }
 
 func signatureWithDigest(oid, parameterSet string, padding Padding, signer, digest Algorithm) Algorithm {
+	// RSA signature schemes have a distinct family from a bare RSA key.
+	family := signer.Family
+	if padding == PKCS1v15 {
+		family = FamilyRSAPKCS1
+	}
 	return Algorithm{
 		OID:          oid,
+		Family:       family,
 		Primitive:    Signature,
 		ParameterSet: parameterSet,
 		Padding:      padding,
 		Functions:    []Function{Sign},
 		Parts:        []Algorithm{signer, digest},
 	}
+}
+
+func rsaPSSSignature(digest Algorithm) Algorithm {
+	// These variants use the same digest for MGF1 and the message, and a digest-sized salt.
+	signature := signatureWithDigest(rsaPSSOID, strconv.Itoa(digest.DigestLengthBits), PSS, rsaSignature, digest)
+	signature.Family = FamilyRSAPSS
+	signature.PSS = &PSSParameters{
+		MaskGenerationAlgorithm: Algorithm{Name: "MGF1", OID: "1.2.840.113549.1.1.8", Parts: []Algorithm{digest}},
+		SaltLengthBytes:         digest.DigestLengthBits / 8,
+	}
+	return signature
+}
+
+func digestAlgorithm(name string, family Family, parameterSet string, bits int) Algorithm {
+	return Algorithm{Name: name, Family: family, Primitive: Hash, ParameterSet: parameterSet, DigestLengthBits: bits, Functions: []Function{Digest}}
 }

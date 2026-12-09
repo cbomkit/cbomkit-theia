@@ -310,8 +310,8 @@ func readCertificateDER(t *testing.T, path string) []byte {
 	return block.Bytes
 }
 
-func TestBOM17UsesRegisteredCurve(t *testing.T) {
-	// Scan a synthetic Ed25519 certificate through the 1.7 entry point.
+func TestBOMUsesVersionedCurveName(t *testing.T) {
+	// Use the same synthetic Ed25519 certificate for both versions.
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	certificate := &x509.Certificate{
@@ -325,15 +325,28 @@ func TestBOM17UsesRegisteredCurve(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "ed25519.der"), der, 0o600))
 
-	bom, err := cyclonedx.NewBOMWithMetadata(cyclonedx.BOMVersion17)
-	require.NoError(t, err)
-	require.NoError(t, (&Plugin{}).UpdateBOM17(filesystem.NewPlainFilesystem(dir), bom))
+	// Validate the curve's field and spelling against each embedded schema.
+	plugin := &Plugin{}
+	for _, test := range []struct {
+		version cyclonedx.BOMVersion
+		update  func(filesystem.Filesystem, *cdx.BOM) error
+		want    string
+		omit    string
+	}{
+		{cyclonedx.BOMVersion16, plugin.UpdateBOM16, `"curve": "Ed25519"`, `"ellipticCurve":`},
+		{cyclonedx.BOMVersion17, plugin.UpdateBOM17, `"ellipticCurve": "other/Ed25519"`, `"curve":`},
+	} {
+		t.Run(string(test.version), func(t *testing.T) {
+			bom, err := cyclonedx.NewBOMWithMetadata(test.version)
+			require.NoError(t, err)
+			require.NoError(t, test.update(filesystem.NewPlainFilesystem(dir), bom))
 
-	// Validate the registered name against the embedded 1.7 cryptography schema.
-	var output bytes.Buffer
-	require.NoError(t, cyclonedx.WriteBOM(bom, &output))
-	require.Contains(t, output.String(), `"ellipticCurve": "other/Ed25519"`)
-	require.NotContains(t, output.String(), `"curve":`)
+			var output bytes.Buffer
+			require.NoError(t, cyclonedx.WriteBOM(bom, &output))
+			require.Contains(t, output.String(), test.want)
+			require.NotContains(t, output.String(), test.omit)
+		})
+	}
 }
 
 func TestCertificateRSAPSSSignatureParts(t *testing.T) {
@@ -348,12 +361,13 @@ func TestCertificateRSAPSSSignatureParts(t *testing.T) {
 	}
 
 	for _, test := range []struct {
-		scheme x509.SignatureAlgorithm
-		digest string
+		scheme    x509.SignatureAlgorithm
+		digest    string
+		saltBytes int
 	}{
-		{x509.SHA256WithRSAPSS, "SHA256"},
-		{x509.SHA384WithRSAPSS, "SHA384"},
-		{x509.SHA512WithRSAPSS, "SHA512"},
+		{x509.SHA256WithRSAPSS, "SHA256", 32},
+		{x509.SHA384WithRSAPSS, "SHA384", 48},
+		{x509.SHA512WithRSAPSS, "SHA512", 64},
 	} {
 		t.Run(test.scheme.String(), func(t *testing.T) {
 			// Decode each variant through the same path used for scanned certificates.
@@ -368,10 +382,20 @@ func TestCertificateRSAPSSSignatureParts(t *testing.T) {
 			signature := certs[0].Signature
 			require.Equal(t, test.scheme.String(), signature.Name)
 			require.Equal(t, "1.2.840.113549.1.1.10", signature.OID)
+			require.Equal(t, cryptography.FamilyRSAPSS, signature.Family)
 			require.Equal(t, cryptography.PSS, signature.Padding)
 			require.Len(t, signature.Parts, 2)
 			assert.Equal(t, "RSA", signature.Parts[0].Name)
 			assert.Equal(t, test.digest, signature.Parts[1].Name)
+			assert.Equal(t, test.saltBytes*8, signature.Parts[1].DigestLengthBits)
+			require.NotNil(t, signature.PSS)
+			assert.Equal(t, test.saltBytes, signature.PSS.SaltLengthBytes)
+			assert.Equal(t, "MGF1", signature.PSS.MaskGenerationAlgorithm.Name)
+			assert.Equal(t, []cryptography.Algorithm{signature.Parts[1]}, signature.PSS.MaskGenerationAlgorithm.Parts)
+
+			// The subject key size is known independently of the signature parameters.
+			assert.Equal(t, 2048, certs[0].KeyAlgorithm.KeyLengthBits)
+			assert.Zero(t, signature.KeyLengthBits)
 		})
 	}
 }

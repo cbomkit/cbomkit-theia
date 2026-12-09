@@ -34,7 +34,7 @@ func (m Mapper) TLS(tlsVersion string, suites []cryptography.CipherSuite, path s
 	for _, suite := range suites {
 		algorithms := make([]cdx.BOMReference, 0, len(suite.Algorithms))
 		for _, finding := range suite.Algorithms {
-			component := m.algorithmComponent(finding, evidence)
+			component := m.algorithmComponent(finding.Algorithm, evidence)
 			ref := cdx.BOMReference(component.BOMRef)
 			algorithms = append(algorithms, ref)
 			refs = append(refs, ref)

@@ -17,6 +17,7 @@
 package key
 
 import (
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -25,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cbomkit/cbomkit-theia/scanner/cryptography"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -55,6 +57,7 @@ func TestDescribeKey_Ed25519PublicKey(t *testing.T) {
 			material, err := DescribeKey(key)
 			require.NoError(t, err)
 			assert.Equal(t, "ED25519", material.Name)
+			assert.Equal(t, cryptography.CurveEd25519, material.Algorithm.Curve)
 			assert.False(t, material.Private)
 			if assert.NotNil(t, material.SizeBits) {
 				assert.Equal(t, 256, *material.SizeBits)
@@ -62,4 +65,19 @@ func TestDescribeKey_Ed25519PublicKey(t *testing.T) {
 			assert.Equal(t, expectedValue, material.PublicDER)
 		})
 	}
+}
+
+func TestDescribeKeyKeepsCurveSizeAndEncodedSize(t *testing.T) {
+	// An uncompressed P-521 point contains an encoding prefix and two padded coordinates.
+	privateKey, err := ecdh.P521().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	publicKey, err := DescribeKey(privateKey.PublicKey())
+	require.NoError(t, err)
+
+	// Use the field size for the algorithm and the serialized point size for the material.
+	require.Equal(t, cryptography.CurveP521, publicKey.Algorithm.Curve)
+	require.Equal(t, 521, publicKey.Algorithm.Curve.FieldSizeBits())
+	require.Equal(t, 521, publicKey.Algorithm.KeyLengthBits)
+	require.NotNil(t, publicKey.SizeBits)
+	require.Equal(t, 133*8, *publicKey.SizeBits)
 }

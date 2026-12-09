@@ -55,6 +55,8 @@ func TestDescribeKeyLegacyEncryptedRSAKey(t *testing.T) {
 	assert.Equal(t, "DES-EDE3-CBC", cipher.Name)
 	assert.Equal(t, cryptography.BlockCipher, cipher.Primitive)
 	assert.Equal(t, cryptography.CBC, cipher.Mode)
+	assert.Equal(t, cryptography.FamilyTripleDES, cipher.Family)
+	assert.Equal(t, 8, cipher.IVLengthBytes)
 }
 
 func TestDescribeKeyPKCS8EncryptedKey(t *testing.T) {
@@ -79,6 +81,9 @@ func TestDescribeKeyPKCS8EncryptedKey(t *testing.T) {
 	cipher := finding.Encryption.Cipher
 	assert.Equal(t, "AES-256-CBC", cipher.Name)
 	assert.Equal(t, "2.16.840.1.101.3.4.1.42", cipher.OID)
+	assert.Equal(t, cryptography.FamilyAES, cipher.Family)
+	assert.Equal(t, 256, cipher.KeyLengthBits)
+	assert.Equal(t, 16, cipher.IVLengthBytes)
 	assert.Equal(t, cryptography.BlockCipher, cipher.Primitive)
 	assert.Equal(t, cryptography.CBC, cipher.Mode)
 
@@ -86,6 +91,45 @@ func TestDescribeKeyPKCS8EncryptedKey(t *testing.T) {
 	assert.Equal(t, "PBKDF2-HMAC-SHA256", kdf.Name)
 	assert.Equal(t, cryptography.PBKDF2OID, kdf.OID)
 	assert.Equal(t, cryptography.KeyDerivation, kdf.Primitive)
+	assert.Equal(t, cryptography.FamilyPBKDF2, kdf.Family)
+	require.NotNil(t, kdf.KDF)
+	assert.Equal(t, uint64(2048), kdf.KDF.Iterations)
+	assert.Equal(t, 16, kdf.KDF.SaltLengthBytes)
+	assert.Equal(t, cryptography.FamilyHMAC, kdf.KDF.PRF.Family)
+	require.Len(t, kdf.KDF.PRF.Parts, 1)
+	assert.Equal(t, 256, kdf.KDF.PRF.Parts[0].DigestLengthBits)
+}
+
+func TestDescribePBES2ScryptAndGCMParameters(t *testing.T) {
+	// Encode the plaintext parameters from a synthetic PBES2 key header.
+	scrypt, err := asn1.Marshal(struct {
+		Salt            []byte
+		Cost            int
+		BlockSize       int
+		Parallelization int
+		KeyLength       int
+	}{make([]byte, 16), 16384, 8, 1, 32})
+	require.NoError(t, err)
+	gcm, err := asn1.Marshal(struct{ Nonce []byte }{make([]byte, 12)})
+	require.NoError(t, err)
+	der, err := asn1.Marshal(struct {
+		KDF    pkix.AlgorithmIdentifier
+		Cipher pkix.AlgorithmIdentifier
+	}{
+		KDF:    pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11591, 4, 11}, Parameters: asn1.RawValue{FullBytes: scrypt}},
+		Cipher: pkix.AlgorithmIdentifier{Algorithm: asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 46}, Parameters: asn1.RawValue{FullBytes: gcm}},
+	})
+	require.NoError(t, err)
+
+	// Keep the observed values, including GCM's default authentication tag length.
+	encryption := describePBES2(der)
+	require.Equal(t, 256, encryption.Cipher.KeyLengthBits)
+	require.Equal(t, 12, encryption.Cipher.IVLengthBytes)
+	require.Equal(t, 96, encryption.Cipher.TagLengthBits)
+	require.NotNil(t, encryption.KDF)
+	require.Equal(t, "scrypt", encryption.KDF.Name)
+	require.Equal(t, cryptography.FamilyScrypt, encryption.KDF.Family)
+	require.Equal(t, &cryptography.KDFParameters{SaltLengthBytes: 16, DerivedKeyLengthBytes: 32, Cost: 16384, BlockSize: 8, Parallelization: 1}, encryption.KDF.KDF)
 }
 
 func TestDescribeKeyPKCS8EncryptedKeyOmittedPRFDefaultsToSHA1(t *testing.T) {
@@ -386,6 +430,10 @@ func TestDescribeKeyOpenSSHPassphraseProtectedKey(t *testing.T) {
 	kdf := finding.Encryption.KDF
 	assert.Equal(t, "bcrypt", kdf.Name)
 	assert.Equal(t, cryptography.KeyDerivation, kdf.Primitive)
+	assert.Equal(t, cryptography.FamilyBcrypt, kdf.Family)
+	require.NotNil(t, kdf.KDF)
+	assert.Positive(t, kdf.KDF.Iterations)
+	assert.Equal(t, 16, kdf.KDF.SaltLengthBytes)
 
 	pubKey := finding.Keys[0]
 	assert.Equal(t, "ED25519", pubKey.Name)
@@ -422,6 +470,10 @@ func TestDescribeKeyOpenSSHChaCha20Poly1305(t *testing.T) {
 	cipher := finding.Encryption.Cipher
 	assert.Equal(t, "ChaCha20-Poly1305", cipher.Name)
 	assert.Equal(t, cryptography.AuthenticatedEncryption, cipher.Primitive)
+	assert.Equal(t, cryptography.FamilyChaCha20, cipher.Family)
+	assert.Equal(t, 512, cipher.KeyLengthBits)
+	assert.Equal(t, 8, cipher.IVLengthBytes)
+	assert.Equal(t, 128, cipher.TagLengthBits)
 	assert.Equal(t, "512-bit key (two 256-bit ChaCha20 subkeys: payload+MAC, length field), 64-bit sequence-number nonce, 128-bit tag", cipher.ParameterSet)
 	assert.ElementsMatch(t,
 		[]cryptography.Function{cryptography.Encrypt, cryptography.Decrypt, cryptography.Tag},

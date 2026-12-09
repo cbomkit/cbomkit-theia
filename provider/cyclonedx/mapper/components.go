@@ -43,12 +43,8 @@ func (m Mapper) algorithmComponent(algorithm cryptography.Algorithm, evidence *c
 		Primitive:              cdx.CryptoPrimitive(algorithm.Primitive),
 		ParameterSetIdentifier: algorithm.ParameterSet,
 		Mode:                   cdx.CryptoAlgorithmMode(algorithm.Mode),
-		Curve:                  algorithm.Curve,
 	}
-	if m.version == cyclonedx.BOMVersion17 && properties.Curve == "Ed25519" {
-		properties.EllipticCurve = "other/Ed25519"
-		properties.Curve = ""
-	}
+	m.setAlgorithmCurve(properties, algorithm.Curve)
 	switch algorithm.Padding {
 	case cryptography.PKCS1v15:
 		properties.Padding = cdx.CryptoPaddingPKCS1v15
@@ -75,6 +71,37 @@ func (m Mapper) algorithmComponent(algorithm cryptography.Algorithm, evidence *c
 		},
 		Evidence: evidence,
 	}
+}
+
+func (m Mapper) setAlgorithmCurve(properties *cdx.CryptoAlgorithmProperties, curve cryptography.Curve) {
+	// Use the registered identifier when the selected schema supports it.
+	switch m.version {
+	case cyclonedx.BOMVersion16:
+		properties.Curve = string(curve)
+	case cyclonedx.BOMVersion17:
+		if registered := registeredCurveName(curve); registered != "" {
+			properties.EllipticCurve = registered
+		} else {
+			properties.Curve = string(curve)
+		}
+	}
+}
+
+func registeredCurveName(curve cryptography.Curve) string {
+	switch curve {
+	case cryptography.CurveP192, cryptography.CurveP224, cryptography.CurveP256, cryptography.CurveP384,
+		cryptography.CurveP521, cryptography.CurveSecp256k1, cryptography.CurveSect163k1, cryptography.CurveSect163r2,
+		cryptography.CurveSect233k1, cryptography.CurveSect233r1, cryptography.CurveSect283k1, cryptography.CurveSect283r1,
+		cryptography.CurveSect409k1, cryptography.CurveSect409r1, cryptography.CurveSect571k1, cryptography.CurveSect571r1:
+		return "secg/" + string(curve)
+	case cryptography.CurveBrainpoolP256r1, cryptography.CurveBrainpoolP384r1, cryptography.CurveBrainpoolP512r1:
+		return "brainpool/" + string(curve)
+	case cryptography.CurveX25519, cryptography.CurveX448, cryptography.CurveEd25519:
+		return "other/" + string(curve)
+	case cryptography.CurveEd448:
+		return "other/Ed448"
+	}
+	return ""
 }
 
 func (m Mapper) keyComponent(material cryptography.Key, evidence *cdx.Evidence) cdx.Component {

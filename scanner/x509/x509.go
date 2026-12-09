@@ -79,6 +79,9 @@ func describeCertificate(cert *x509.Certificate, path string) (cryptography.Cert
 		return cryptography.Certificate{}, err
 	}
 
+	// The subject key supplies size information about itself. The issuer signed the certificate.
+	keyAlgorithm.KeyLengthBits = publicKey.Algorithm.KeyLengthBits
+
 	// Resolve names for certificates that put the subject or issuer in other DN attributes.
 	return cryptography.Certificate{
 		Path:         path,

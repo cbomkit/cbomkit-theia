@@ -16,19 +16,31 @@
 
 package cryptography
 
+import "slices"
+
 // Algorithm describes the cryptographic details identified by a detector.
 type Algorithm struct {
 	Name         string
 	OID          string
+	Family       Family
+	Variant      string // A distinction within the family, such as SHAKE for SLH-DSA.
 	Primitive    Primitive
 	ParameterSet string
 	Mode         Mode
 	Padding      Padding
-	Curve        string
+	Curve        Curve
 	Functions    []Function
 	Parts        []Algorithm // Constituent algorithms, such as the signer and digest.
 
-	// Encoded sizes used by detectors. Zero means a size check is unavailable.
+	// Observed algorithm parameters, separate from encoded key and signature sizes.
+	KeyLengthBits    int
+	DigestLengthBits int
+	IVLengthBytes    int
+	TagLengthBits    int
+	PSS              *PSSParameters
+	KDF              *KDFParameters
+
+	// Encoded sizes for this algorithm. Zero means the size is unspecified.
 	PublicKeyBytes  int
 	PrivateKeyBytes int // Size of the full private key before ASN.1 wrapping.
 	SeedBytes       int
@@ -36,6 +48,70 @@ type Algorithm struct {
 
 	ParametersMustBeAbsent bool // ASN.1 AlgorithmIdentifier parameters.
 }
+
+// Clone returns an independent copy of the algorithm and its parameters.
+func (algorithm Algorithm) Clone() Algorithm {
+	algorithm.Functions = slices.Clone(algorithm.Functions)
+	algorithm.Parts = slices.Clone(algorithm.Parts)
+	for i, part := range algorithm.Parts {
+		algorithm.Parts[i] = part.Clone()
+	}
+	if algorithm.PSS != nil {
+		parameters := *algorithm.PSS
+		parameters.MaskGenerationAlgorithm = parameters.MaskGenerationAlgorithm.Clone()
+		algorithm.PSS = &parameters
+	}
+	if algorithm.KDF != nil {
+		parameters := *algorithm.KDF
+		parameters.PRF = parameters.PRF.Clone()
+		algorithm.KDF = &parameters
+	}
+	return algorithm
+}
+
+// PSSParameters describes the mask generation and salt used by an RSA-PSS variant.
+type PSSParameters struct {
+	MaskGenerationAlgorithm Algorithm
+	SaltLengthBytes         int
+}
+
+// KDFParameters describes the values found in a key derivation algorithm's parameters.
+type KDFParameters struct {
+	PRF                   Algorithm
+	Iterations            uint64
+	SaltLengthBytes       int
+	DerivedKeyLengthBytes int
+	Cost                  int // scrypt N.
+	BlockSize             int // scrypt r.
+	Parallelization       int // scrypt p.
+}
+
+type Family string
+
+const (
+	FamilyAES       Family = "AES"
+	FamilyChaCha20  Family = "ChaCha20"
+	FamilyDES       Family = "DES"
+	FamilyTripleDES Family = "3DES"
+	FamilyDSA       Family = "DSA"
+	FamilyECDH      Family = "ECDH"
+	FamilyECDSA     Family = "ECDSA"
+	FamilyEdDSA     Family = "EdDSA"
+	FamilyHMAC      Family = "HMAC"
+	FamilyMLDSA     Family = "ML-DSA"
+	FamilyMLKEM     Family = "ML-KEM"
+	FamilyPBKDF2    Family = "PBKDF2"
+	FamilyRC2       Family = "RC2"
+	FamilyRC4       Family = "RC4"
+	FamilyRSA       Family = "RSA"
+	FamilyRSAPKCS1  Family = "RSASSA-PKCS1"
+	FamilyRSAPSS    Family = "RSASSA-PSS"
+	FamilySHA1      Family = "SHA-1"
+	FamilySHA2      Family = "SHA-2"
+	FamilySLHDSA    Family = "SLH-DSA"
+	FamilyBcrypt    Family = "bcrypt"
+	FamilyScrypt    Family = "scrypt"
+)
 
 type Primitive string
 
@@ -57,6 +133,7 @@ type Mode string
 
 const (
 	CBC Mode = "cbc"
+	CCM Mode = "ccm"
 	CFB Mode = "cfb"
 	CTR Mode = "ctr"
 	ECB Mode = "ecb"

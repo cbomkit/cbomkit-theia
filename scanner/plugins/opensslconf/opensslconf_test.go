@@ -17,14 +17,18 @@
 package opensslconf
 
 import (
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	testing "testing"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
 	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func Test_parseOpenSSLConf_and_extractRelevantProperties(t *testing.T) {
@@ -165,6 +169,54 @@ func Test_UpdateBOM_adds_component(t *testing.T) {
 		}
 	}
 	assert.True(t, found, "openssl.cnf component should be present")
+}
+
+func TestUpdateBOMEmitsTLSAlgorithmProperties(t *testing.T) {
+	// Select suites that exercise CCM mode, a hash, and an RSA signature.
+	dir := t.TempDir()
+	config := `[system_default_sect]
+MinProtocol = TLSv1.2
+MaxProtocol = TLSv1.3
+CipherString = TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA
+Ciphersuites = TLS_AES_128_CCM_8_SHA256
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "openssl.cnf"), []byte(config), 0o600))
+	plugin := &Plugin{}
+	fs := filesystem.NewPlainFilesystem(dir)
+
+	// Exercise both versioned plugin entry points and validate each resulting BOM.
+	for _, test := range []struct {
+		version cyclonedx.BOMVersion
+		update  func(filesystem.Filesystem, *cdx.BOM) error
+	}{
+		{cyclonedx.BOMVersion16, plugin.UpdateBOM16},
+		{cyclonedx.BOMVersion17, plugin.UpdateBOM17},
+	} {
+		t.Run(string(test.version), func(t *testing.T) {
+			bom, err := cyclonedx.NewBOMWithMetadata(test.version)
+			require.NoError(t, err)
+			require.NoError(t, test.update(fs, bom))
+			require.NoError(t, cyclonedx.WriteBOM(bom, io.Discard))
+
+			// Match the emitted algorithm properties to their source suites.
+			require.NotNil(t, bom.Components)
+			algorithms := make(map[string]*cdx.CryptoAlgorithmProperties)
+			for _, component := range *bom.Components {
+				if properties := component.CryptoProperties; properties != nil && properties.AlgorithmProperties != nil {
+					algorithms[component.Name] = properties.AlgorithmProperties
+				}
+			}
+			require.Contains(t, algorithms, "AES128 CCM 8")
+			require.Equal(t, cdx.CryptoAlgorithmModeCCM, algorithms["AES128 CCM 8"].Mode)
+			require.Contains(t, algorithms, "SHA256")
+			require.Equal(t, &[]cdx.CryptoFunction{cdx.CryptoFunctionDigest}, algorithms["SHA256"].CryptoFunctions)
+			require.Contains(t, algorithms, "SHA RSA")
+			signature := algorithms["SHA RSA"]
+			require.Equal(t, cdx.CryptoPrimitiveSignature, signature.Primitive)
+			require.Equal(t, cdx.CryptoPaddingPKCS1v15, signature.Padding)
+			require.Equal(t, &[]cdx.CryptoFunction{cdx.CryptoFunctionSign}, signature.CryptoFunctions)
+		})
+	}
 }
 
 func Test_parseOpenSSLConfWithDefaultCipherSuites(t *testing.T) {

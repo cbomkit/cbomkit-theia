@@ -16,10 +16,40 @@
 package cryptography
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestLookupCurve(t *testing.T) {
+	// Every canonical name and alias resolves to its own curve, including names that differ only by family.
+	for curve, definition := range curveDefinitions {
+		names := append([]string{string(curve)}, definition.aliases...)
+		for _, name := range names {
+			found, ok := LookupCurve(" " + strings.ToUpper(name) + " ")
+			require.True(t, ok, "curve name %s", name)
+			require.Equal(t, curve, found, "curve name %s", name)
+		}
+	}
+
+	// Check common equivalent names and preserve the distinction between curve families.
+	for name, want := range map[string]Curve{
+		"prime256v1":   CurveP256,
+		"P-256":        CurveP256,
+		"secp256k1":    CurveSecp256k1,
+		"x25519":       CurveX25519,
+		"Edwards25519": CurveEd25519,
+		"B-233":        CurveSect233r1,
+	} {
+		curve, ok := LookupCurve(name)
+		require.True(t, ok)
+		require.Equal(t, want, curve)
+	}
+	unknown, ok := LookupCurve("256")
+	require.False(t, ok)
+	require.Zero(t, unknown.FieldSizeBits())
+}
 
 func TestLookupAlgorithm(t *testing.T) {
 	const oid = "2.16.840.1.101.3.4.3.17"
@@ -30,6 +60,7 @@ func TestLookupAlgorithm(t *testing.T) {
 	require.Equal(t, Algorithm{
 		Name:                   "ML-DSA-44",
 		OID:                    oid,
+		Family:                 FamilyMLDSA,
 		Primitive:              Signature,
 		ParameterSet:           "44",
 		Functions:              []Function{Keygen, Sign, Verify},
@@ -64,4 +95,20 @@ func TestLookupSignatureByNameCopiesParts(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "RSA", again.Parts[0].Name)
 	require.Equal(t, []Function{Sign}, again.Parts[0].Functions)
+}
+
+func TestLookupSignatureByNameCopiesPSSParameters(t *testing.T) {
+	// PSS parameters include a hash under the mask generation algorithm.
+	algorithm, ok := LookupSignatureByName("SHA256-RSAPSS")
+	require.True(t, ok)
+	require.NotNil(t, algorithm.PSS)
+	require.Len(t, algorithm.PSS.MaskGenerationAlgorithm.Parts, 1)
+
+	// Updating a returned parameter or hash must leave the registry entry intact.
+	algorithm.PSS.SaltLengthBytes = 1
+	algorithm.PSS.MaskGenerationAlgorithm.Parts[0].Name = "local copy"
+	again, ok := LookupSignatureByName("SHA256-RSAPSS")
+	require.True(t, ok)
+	require.Equal(t, 32, again.PSS.SaltLengthBytes)
+	require.Equal(t, "SHA256", again.PSS.MaskGenerationAlgorithm.Parts[0].Name)
 }
