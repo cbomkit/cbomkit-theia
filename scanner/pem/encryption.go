@@ -22,36 +22,27 @@ import (
 	"github.com/cbomkit/cbomkit-theia/scanner/cryptography"
 )
 
+var openSSHCipherAliases = map[string]string{
+	"3des-cbc":                      "DES-EDE3-CBC",
+	"arcfour":                       "RC4-128",
+	"arcfour128":                    "RC4-128",
+	"rijndael-cbc@lysator.liu.se":   "AES-256-CBC",
+	"aes128-cbc":                    "AES-128-CBC",
+	"aes192-cbc":                    "AES-192-CBC",
+	"aes256-cbc":                    "AES-256-CBC",
+	"aes128-gcm@openssh.com":        "AES-128-GCM",
+	"aes256-gcm@openssh.com":        "AES-256-GCM",
+	"chacha20-poly1305@openssh.com": "ChaCha20-Poly1305",
+}
+
 var openSSHCiphers = map[string]cryptography.Algorithm{
 	// Older OpenSSH files can use ciphers that current releases no longer offer.
-	"blowfish-cbc":                cryptography.NewBlockCipher("Blowfish-128-CBC", "Blowfish", 128, cryptography.CBC),
-	"cast128-cbc":                 cryptography.NewBlockCipher("CAST-128-CBC", "CAST5", 128, cryptography.CBC),
-	"rijndael-cbc@lysator.liu.se": cryptography.NewAES(256, cryptography.CBC),
-	"arcfour":                     {Name: "RC4-128", Family: cryptography.FamilyRC4, KeyLengthBits: 128, Primitive: cryptography.StreamCipher},
-	"arcfour128":                  {Name: "RC4-128", Family: cryptography.FamilyRC4, KeyLengthBits: 128, Primitive: cryptography.StreamCipher, ParameterSet: "1536-byte keystream discard"},
-	"arcfour256":                  {Name: "RC4-256", Family: cryptography.FamilyRC4, KeyLengthBits: 256, Primitive: cryptography.StreamCipher, ParameterSet: "1536-byte keystream discard"},
-	"3des-cbc":                    cryptography.NewBlockCipher("DES-EDE3-CBC", cryptography.FamilyTripleDES, 0, cryptography.CBC),
-	"aes128-cbc":                  cryptography.NewAES(128, cryptography.CBC),
-	"aes192-cbc":                  cryptography.NewAES(192, cryptography.CBC),
-	"aes256-cbc":                  cryptography.NewAES(256, cryptography.CBC),
-	"aes128-ctr":                  cryptography.NewAES(128, cryptography.CTR),
-	"aes192-ctr":                  cryptography.NewAES(192, cryptography.CTR),
-	"aes256-ctr":                  cryptography.NewAES(256, cryptography.CTR),
-
-	// OpenSSH adds its own parameters to AES-GCM and ChaCha20-Poly1305.
-	"aes128-gcm@openssh.com": openSSHGCM(cryptography.NewAES(128, cryptography.GCM)),
-	"aes256-gcm@openssh.com": openSSHGCM(cryptography.NewAES(256, cryptography.GCM)),
-	"chacha20-poly1305@openssh.com": {
-		Name:          "ChaCha20-Poly1305",
-		Family:        cryptography.FamilyChaCha20,
-		Variant:       "Poly1305",
-		KeyLengthBits: 512,
-		IVLengthBytes: 8,
-		TagLengthBits: 128,
-		Primitive:     cryptography.AuthenticatedEncryption,
-		ParameterSet:  "512-bit key (two 256-bit ChaCha20 subkeys: payload+MAC, length field), 64-bit sequence-number nonce, 128-bit tag",
-		Functions:     []cryptography.Function{cryptography.Encrypt, cryptography.Decrypt, cryptography.Tag},
-	},
+	"blowfish-cbc": cryptography.NewBlockCipher("Blowfish-128-CBC", "Blowfish", 128, cryptography.CBC),
+	"cast128-cbc":  cryptography.NewBlockCipher("CAST-128-CBC", "CAST5", 128, cryptography.CBC),
+	"arcfour256":   {Name: "RC4-256", Family: cryptography.FamilyRC4, KeyLengthBits: 256, Primitive: cryptography.StreamCipher, ParameterSet: "1536-byte keystream discard"},
+	"aes128-ctr":   cryptography.NewAES(128, cryptography.CTR),
+	"aes192-ctr":   cryptography.NewAES(192, cryptography.CTR),
+	"aes256-ctr":   cryptography.NewAES(256, cryptography.CTR),
 }
 
 func openSSHGCM(cipher cryptography.Algorithm) cryptography.Algorithm {
@@ -63,23 +54,46 @@ func openSSHGCM(cipher cryptography.Algorithm) cryptography.Algorithm {
 }
 
 func describeOpenSSHAlgorithms(cipherName, kdfName string) cryptography.KeyEncryption {
-	// Keep the recorded cipher name when the OpenSSH alias is unknown.
-	cipher, found := openSSHCiphers[cipherName]
-	if !found {
-		cipher = cryptography.Algorithm{Name: cipherName, Primitive: cryptography.Unknown}
-	}
+	cipher := describeOpenSSHCipher(cipherName)
 
 	// The OpenSSH bcrypt KDF has additional parameters in the key header.
 	kdf := cryptography.Algorithm{Name: kdfName, Primitive: cryptography.KeyDerivation}
 	if kdfName == "bcrypt" {
 		kdf.Family = cryptography.FamilyBcrypt
 	}
-	return cryptography.KeyEncryption{Cipher: cipher.Clone(), KDF: &kdf}
+	return cryptography.KeyEncryption{Cipher: cipher, KDF: &kdf}
+}
+
+func describeOpenSSHCipher(name string) cryptography.Algorithm {
+	// Apply OpenSSH's parameters to a copy of the shared cipher definition.
+	if cipher, found := cryptography.LookupCipherByName(openSSHCipherAliases[name]); found {
+		switch {
+		case cipher.Mode == cryptography.GCM:
+			return openSSHGCM(cipher)
+		case name == "chacha20-poly1305@openssh.com":
+			cipher.KeyLengthBits = 512
+			cipher.IVLengthBytes = 8
+			cipher.ParameterSet = "512-bit key (two 256-bit ChaCha20 subkeys: payload+MAC, length field), 64-bit sequence-number nonce, 128-bit tag"
+			cipher.Functions = []cryptography.Function{cryptography.Encrypt, cryptography.Decrypt, cryptography.Tag}
+		case name == "arcfour128":
+			cipher.ParameterSet = "1536-byte keystream discard"
+		}
+		return cipher
+	}
+
+	// Keep cipher variants defined by OpenSSH and preserve unknown header labels.
+	if cipher, found := openSSHCiphers[name]; found {
+		return cipher.Clone()
+	}
+	return cryptography.Algorithm{Name: name, Primitive: cryptography.Unknown}
 }
 
 func describeLegacyPEMCipher(name string) cryptography.Algorithm {
 	if name == "" {
 		return cryptography.Algorithm{Name: "PEM legacy encryption,Cipher Unknown", Primitive: cryptography.Unknown}
+	}
+	if cipher, found := cryptography.LookupCipherByName(name); found {
+		return cipher
 	}
 
 	// DEK-Info is free text. Preserve its label and recognize known cipher aliases.
@@ -94,8 +108,15 @@ func describeLegacyPEMCipher(name string) cryptography.Algorithm {
 }
 
 func legacyPEMCipherFamily(name string) (cryptography.Family, int) {
-	// Triple DES aliases describe different keying options.
+	// Triple DES key sizes count the distinct 56-bit DES keys before encoding parity.
 	if strings.HasPrefix(name, "DES-EDE") {
+		keying, _, _ := strings.Cut(strings.TrimPrefix(name, "DES-"), "-")
+		switch keying {
+		case "EDE", "EDE2":
+			return cryptography.FamilyTripleDES, 112
+		case "EDE3":
+			return cryptography.FamilyTripleDES, 168
+		}
 		return cryptography.FamilyTripleDES, 0
 	}
 

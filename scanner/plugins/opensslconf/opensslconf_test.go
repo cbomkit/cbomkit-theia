@@ -206,12 +206,19 @@ Ciphersuites = TLS_AES_128_CCM_8_SHA256
 					algorithms[component.Name] = properties.AlgorithmProperties
 				}
 			}
-			require.Contains(t, algorithms, "AES128 CCM 8")
-			require.Equal(t, cdx.CryptoAlgorithmModeCCM, algorithms["AES128 CCM 8"].Mode)
-			require.Contains(t, algorithms, "SHA256")
-			require.Equal(t, &[]cdx.CryptoFunction{cdx.CryptoFunctionDigest}, algorithms["SHA256"].CryptoFunctions)
-			require.Contains(t, algorithms, "SHA RSA")
-			signature := algorithms["SHA RSA"]
+			require.Contains(t, algorithms, "AES-128-CCM-8")
+			cipher := algorithms["AES-128-CCM-8"]
+			require.Equal(t, cdx.CryptoAlgorithmModeCCM, cipher.Mode)
+			require.Equal(t, cdx.CryptoPrimitiveAE, cipher.Primitive)
+			if test.version == cyclonedx.BOMVersion17 {
+				require.Equal(t, "AES", cipher.AlgorithmFamily)
+			} else {
+				require.Empty(t, cipher.AlgorithmFamily)
+			}
+			require.Contains(t, algorithms, "SHA-256")
+			require.Equal(t, &[]cdx.CryptoFunction{cdx.CryptoFunctionDigest}, algorithms["SHA-256"].CryptoFunctions)
+			require.Contains(t, algorithms, "RSA-PKCS1-1.5-SHA-1")
+			signature := algorithms["RSA-PKCS1-1.5-SHA-1"]
 			require.Equal(t, cdx.CryptoPrimitiveSignature, signature.Primitive)
 			require.Equal(t, cdx.CryptoPaddingPKCS1v15, signature.Padding)
 			require.Equal(t, &[]cdx.CryptoFunction{cdx.CryptoFunctionSign}, signature.CryptoFunctions)

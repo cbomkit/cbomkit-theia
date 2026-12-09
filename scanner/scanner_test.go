@@ -210,7 +210,8 @@ func TestScanWritesPBES2KeysAndRSAPSSCertificate(t *testing.T) {
 			}
 
 			// Verify the encrypted key's cipher link, KDF, and source evidence.
-			for _, name := range []string{"encrypted-private-key", "AES-256-CBC", "PBKDF2-HMAC-SHA256"} {
+			const kdfName = "PBKDF2-SHA-256-2048"
+			for _, name := range []string{"encrypted-private-key", "AES-256-CBC", kdfName} {
 				require.Contains(t, byName, name)
 				evidence := byName[name].Evidence
 				require.NotNil(t, evidence)
@@ -225,7 +226,7 @@ func TestScanWritesPBES2KeysAndRSAPSSCertificate(t *testing.T) {
 			cipher := byRef[string(encrypted.SecuredBy.AlgorithmRef)]
 			require.Equal(t, "AES-256-CBC", cipher.Name)
 			require.Equal(t, cdx.CryptoAlgorithmModeCBC, cipher.CryptoProperties.AlgorithmProperties.Mode)
-			kdf := byName["PBKDF2-HMAC-SHA256"].CryptoProperties.AlgorithmProperties
+			kdf := byName[kdfName].CryptoProperties.AlgorithmProperties
 			require.Equal(t, cdx.CryptoPrimitiveKDF, kdf.Primitive)
 
 			// Both public key values should identify and contain DER, regardless of their source format.
@@ -247,15 +248,21 @@ func TestScanWritesPBES2KeysAndRSAPSSCertificate(t *testing.T) {
 			require.ElementsMatch(t, []string{certPath, publicKeyPath}, publicKeyPaths)
 
 			// Check the RSA-PSS padding and dependencies in both emitted BOMs.
-			signatureName := x509.SHA256WithRSAPSS.String()
+			const signatureName = "RSA-PSS-SHA-256-MGF1-32"
 			require.Contains(t, byName, signatureName)
 			signature := byName[signatureName]
-			require.Equal(t, cdx.CryptoPaddingOther, signature.CryptoProperties.AlgorithmProperties.Padding)
+			signatureAlgorithm := signature.CryptoProperties.AlgorithmProperties
+			require.Equal(t, cdx.CryptoPaddingOther, signatureAlgorithm.Padding)
+			require.Empty(t, signatureAlgorithm.ParameterSetIdentifier)
 			require.Contains(t, byName, subjectName)
 			properties := byName[subjectName].CryptoProperties.CertificateProperties
 			if version == cyclonedx.BOMVersion16 {
+				require.Empty(t, signatureAlgorithm.AlgorithmFamily)
+				require.Empty(t, kdf.AlgorithmFamily)
 				require.Equal(t, cdx.BOMReference(signature.BOMRef), properties.SignatureAlgorithmRef)
 			} else {
+				require.Equal(t, "RSASSA-PSS", signatureAlgorithm.AlgorithmFamily)
+				require.Equal(t, "PBKDF2", kdf.AlgorithmFamily)
 				require.NotNil(t, properties.RelatedCryptographicAssets)
 				require.Contains(t, *properties.RelatedCryptographicAssets, cdx.RelatedCryptographicAsset{Type: "algorithm", Ref: signature.BOMRef})
 			}
@@ -270,7 +277,7 @@ func TestScanWritesPBES2KeysAndRSAPSSCertificate(t *testing.T) {
 					}
 				}
 			}
-			require.ElementsMatch(t, []string{"RSA", "SHA256"}, parts)
+			require.ElementsMatch(t, []string{"RSA", "SHA-256"}, parts)
 		})
 	}
 }
@@ -337,6 +344,7 @@ func TestEnrichmentWritesJavaRestrictionProperties(t *testing.T) {
 			bom, err := cyclonedx.ParseBOM(&output)
 			require.NoError(t, err)
 			algorithm := (*bom.Components)[0]
+			require.Equal(t, "SHA384", algorithm.Name)
 			require.NotNil(t, algorithm.Properties)
 			require.Len(t, *algorithm.Properties, 3)
 			require.Equal(t, "ibm:cryptography:restriction:rule", (*algorithm.Properties)[0].Name)

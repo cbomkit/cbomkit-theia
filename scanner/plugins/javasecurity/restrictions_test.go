@@ -17,8 +17,10 @@
 package javasecurity
 
 import (
-	"github.com/CycloneDX/cyclonedx-go"
 	"testing"
+
+	"github.com/CycloneDX/cyclonedx-go"
+	"github.com/stretchr/testify/require"
 )
 
 func TestEvaluation(t *testing.T) {
@@ -39,4 +41,42 @@ func TestEvaluation(t *testing.T) {
 		}
 		println(confidenceLevel)
 	})
+}
+
+func TestAlgorithmRestrictionNames(t *testing.T) {
+	// Check the same algorithm rules against registry names and submitted BOM labels.
+	for _, test := range []struct {
+		name, family, rule string
+		allowed            bool
+	}{
+		{"SHA256withRSA", "", "SHA256", false},
+		{"SHA256withRSA", "", "SHA384", true},
+		{"RSA-PSS-SHA-256-MGF1-32", "", "RSA", false},
+		{"RSA-PSS-SHA-256-MGF1-32", "", "RSASSA-PSS", false},
+		{"RSA-PSS-SHA-256-MGF1-32", "RSASSA-PSS", "SHA256", false},
+		{"RSA-PSS-SHA-256-MGF1-32", "RSASSA-PSS", "SHA1", true},
+		{"SHA-384", "SHA-2", "SHA256", true},
+		{"ECDHE", "ECDH", "ECDH", true},
+		{"ECDH-secp256r1", "ECDH", "ECDH", false},
+		{"AES-128-GCM", "", "AES", false},
+		{"ML-DSA-44", "ML-DSA", "DSA", true},
+		{"3DES-CBC", "", "DESede", false},
+		{"3DES-CBC", "", "3DES_EDE_CBC", false},
+		{"3DES-168-CBC", "3DES", "3DES_EDE_CBC", false},
+		{"DES-EDE3-CBC", "", "DES", true},
+	} {
+		t.Run(test.name+"/"+test.rule, func(t *testing.T) {
+			component := cyclonedx.Component{
+				Name: test.name,
+				CryptoProperties: &cyclonedx.CryptoProperties{
+					AssetType:           cyclonedx.CryptoAssetTypeAlgorithm,
+					AlgorithmProperties: &cyclonedx.CryptoAlgorithmProperties{AlgorithmFamily: test.family},
+				},
+			}
+			rule := AlgorithmRestriction{algorithm: test.rule, keySizeOperator: keySizeOperatorNone}
+			allowed, err := rule.allowed(&component)
+			require.NoError(t, err)
+			require.Equal(t, test.allowed, allowed)
+		})
+	}
 }

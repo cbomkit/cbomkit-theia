@@ -49,6 +49,7 @@ func TestDescribeCipherSuitesPreservesCCMTagLength(t *testing.T) {
 	cipher := suites[0].Algorithms[0]
 	require.Equal(t, "AES 128 CCM 8", cipher.SourceName)
 	require.Equal(t, cryptography.FamilyAES, cipher.Algorithm.Family)
+	require.Equal(t, cryptography.AuthenticatedEncryption, cipher.Algorithm.Primitive)
 	require.Equal(t, cryptography.CCM, cipher.Algorithm.Mode)
 	require.Equal(t, 128, cipher.Algorithm.KeyLengthBits)
 	require.Equal(t, 64, cipher.Algorithm.TagLengthBits)
