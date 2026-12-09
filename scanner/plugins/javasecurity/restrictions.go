@@ -142,6 +142,9 @@ func updateTLSComponent(component *cdx.Component, components *[]cdx.Component, a
 		}
 
 		// test all algorithms related to cipher suite
+		if cipherSuite.Algorithms == nil {
+			continue
+		}
 		for _, algorithmRef := range *cipherSuite.Algorithms {
 			algorithmComponent := cyclonedx.GetByBomRef(algorithmRef, components)
 			if algorithmComponent == nil {
