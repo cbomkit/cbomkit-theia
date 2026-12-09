@@ -18,36 +18,13 @@ package javasecurity
 
 import (
 	"fmt"
-	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
-	"github.com/cbomkit/cbomkit-theia/scanner/confidenceLevel"
-	"github.com/cbomkit/cbomkit-theia/utils"
-	log "github.com/sirupsen/logrus"
 	"strconv"
-	"strings"
-
-	scannererrors "github.com/cbomkit/cbomkit-theia/scanner/errors"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
-)
-
-// AlgorithmRestriction Represents a single restriction on algorithms by the java.security file
-type AlgorithmRestriction struct {
-	algorithm       string
-	keySizeOperator keySizeOperator
-	keySize         int
-}
-
-// keySizeOperator holds operators for the possible comparison functions (e.g., greater than etc.)
-type keySizeOperator int
-
-const (
-	keySizeOperatorGreaterEqual keySizeOperator = iota + 1
-	keySizeOperatorGreater
-	keySizeOperatorLowerEqual
-	keySizeOperatorLower
-	keySizeOperatorEqual
-	keySizeOperatorNotEqual
-	keySizeOperatorNone
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
+	"github.com/cbomkit/cbomkit-theia/scanner/confidenceLevel"
+	scannererrors "github.com/cbomkit/cbomkit-theia/scanner/errors"
+	log "github.com/sirupsen/logrus"
 )
 
 type RestrictionResult struct {
@@ -172,13 +149,13 @@ func updateTLSComponent(component *cdx.Component, components *[]cdx.Component, a
 }
 
 // Evaluates if a single component is allowed based on a single restriction; returns true if the component is allowed, false otherwise;
-func (javaSecurityAlgorithmRestriction AlgorithmRestriction) allowed(component *cdx.Component) (bool, error) {
+func (restriction AlgorithmRestriction) allowed(component *cdx.Component) (bool, error) {
 	log.WithFields(log.Fields{
 		"component":           component.Name,
 		"bom-ref":             component.BOMRef,
-		"restrictedAlgorithm": javaSecurityAlgorithmRestriction.algorithm,
-		"restrictionOperator": javaSecurityAlgorithmRestriction.keySizeOperator,
-		"restriction_value":   javaSecurityAlgorithmRestriction.keySize,
+		"restrictedAlgorithm": restriction.algorithm,
+		"restrictionOperator": restriction.keySizeOperator,
+		"restriction_value":   restriction.keySize,
 	}).Debug("Evaluating component with restriction")
 
 	if component.CryptoProperties == nil {
@@ -193,67 +170,28 @@ func (javaSecurityAlgorithmRestriction AlgorithmRestriction) allowed(component *
 		return false, fmt.Errorf("cannot allow components other than algorithm for applying restrictions")
 	}
 
-	// The Format could be: <digest>with<encryption>and<mgf>
-	replacer := strings.NewReplacer("with", " ", "and", " ")
-	subAlgorithms := strings.Fields(replacer.Replace(component.Name))
-
-	// Also need to test the full algorithm
-	if len(subAlgorithms) > 1 {
-		subAlgorithms = append(subAlgorithms, component.Name)
+	// Match the algorithm before evaluating size constraints.
+	properties := component.CryptoProperties.AlgorithmProperties
+	if !matchesAlgorithmRestriction(component.Name, properties, restriction.algorithm) {
+		return true, nil
+	}
+	if restriction.keySizeOperator == keySizeOperatorNone {
+		return false, nil
 	}
 
-	for _, subAlgorithm := range subAlgorithms {
-		restrictionStandardized, subAlgorithmStandardized := utils.StandardizeString(javaSecurityAlgorithmRestriction.algorithm), utils.StandardizeString(subAlgorithm)
-		if strings.EqualFold(restrictionStandardized, subAlgorithmStandardized) {
-			if component.CryptoProperties.AlgorithmProperties == nil {
-				return false, scannererrors.GetInsufficientInformationError(fmt.Sprintf("missing algorithm properties in BOM for rule affecting %v", javaSecurityAlgorithmRestriction.algorithm), component.Name)
-			}
-
-			// There is no need to test further if the component does not provide a keySize
-			if component.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier == "" {
-				if javaSecurityAlgorithmRestriction.keySizeOperator != keySizeOperatorNone {
-					return false, scannererrors.GetInsufficientInformationError(fmt.Sprintf("missing key size parameter in BOM for rule affecting %v", javaSecurityAlgorithmRestriction.algorithm), component.Name) // We actually need a keySize so we cannot go on here
-				} else {
-					return false, nil // Names match, and we do not need a keySize --> The algorithm is not allowed!
-				}
-			}
-
-			// Parsing the key size
-			param, err := strconv.Atoi(component.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier)
-			if err != nil {
-				return false, scannererrors.GetInsufficientInformationError(fmt.Sprintf("missing key size parameter in BOM for rule affecting %v", javaSecurityAlgorithmRestriction.algorithm), component.Name) // We actually need a keySize so we cannot go on here
-			}
-
-			if param <= 0 || param > 2147483647 {
-				// Following Java reference implementation
-				// (see https://github.com/openjdk/jdk/blob/4f1a10f84bcfadef263a0890b6834ccd3d5bb52f/src/java.base/share/classes/sun/security/util/DisabledAlgorithmConstraints.java#L944 and https://github.com/openjdk/jdk/blob/4f1a10f84bcfadef263a0890b6834ccd3d5bb52f/src/java.base/share/classes/sun/security/util/DisabledAlgorithmConstraints.java#L843)
-				return false, fmt.Errorf("key size not in the limits: %d", param)
-			}
-
-			var forbidden bool
-			switch javaSecurityAlgorithmRestriction.keySizeOperator {
-			case keySizeOperatorLowerEqual:
-				forbidden = param <= javaSecurityAlgorithmRestriction.keySize
-			case keySizeOperatorLower:
-				forbidden = param < javaSecurityAlgorithmRestriction.keySize
-			case keySizeOperatorEqual:
-				forbidden = param == javaSecurityAlgorithmRestriction.keySize
-			case keySizeOperatorNotEqual:
-				forbidden = param != javaSecurityAlgorithmRestriction.keySize
-			case keySizeOperatorGreaterEqual:
-				forbidden = param >= javaSecurityAlgorithmRestriction.keySize
-			case keySizeOperatorGreater:
-				forbidden = param > javaSecurityAlgorithmRestriction.keySize
-			case keySizeOperatorNone:
-				forbidden = true
-			default:
-				return true, fmt.Errorf("invalid key size operator in java.security %v", javaSecurityAlgorithmRestriction.keySizeOperator)
-			}
-
-			if forbidden {
-				return false, nil
-			}
-		}
+	// A size-based rule requires a numeric key size in the BOM.
+	param, err := strconv.Atoi(properties.ParameterSetIdentifier)
+	if err != nil {
+		return false, scannererrors.GetInsufficientInformationError(fmt.Sprintf("missing key size parameter in BOM for rule affecting %v", restriction.algorithm), component.Name)
 	}
-	return true, nil
+	if param <= 0 || param > 2147483647 {
+		return false, fmt.Errorf("key size is outside the Java integer range: %d", param)
+	}
+
+	// Evaluate the same comparison recognized by the policy parser.
+	comparison, found := keySizeComparisons[restriction.keySizeOperator]
+	if !found {
+		return true, fmt.Errorf("invalid key size operator in java.security %v", restriction.keySizeOperator)
+	}
+	return !comparison.disables(param, restriction.keySize), nil
 }

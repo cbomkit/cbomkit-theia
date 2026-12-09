@@ -154,7 +154,20 @@ func describeSuiteAlgorithms(suite *cipherSuite) []cryptography.CipherSuiteAlgor
 	return algorithms
 }
 
-// The cipher-suite database uses these aliases for algorithms and their variants.
+var tlsCipherAliases = map[string]string{
+	"3DES EDE CBC":      "DES-EDE3-CBC",
+	"DES CBC":           "DES-CBC",
+	"AES 128 CBC":       "AES-128-CBC",
+	"AES 256 CBC":       "AES-256-CBC",
+	"AES 128 GCM":       "AES-128-GCM",
+	"AES 256 GCM":       "AES-256-GCM",
+	"CHACHA20 POLY1305": "ChaCha20-Poly1305",
+	"RC2 CBC 40":        "RC2-40-CBC",
+	"RC4 128":           "RC4-128",
+	"RC4 40":            "RC4-40",
+}
+
+// These cipher-suite labels carry parameters specific to the TLS database.
 var tlsAlgorithmsByName = map[string]cryptography.Algorithm{
 	// Key exchange and authentication.
 	"DH":    {Family: "FFDH", Variant: "DH"},
@@ -164,34 +177,24 @@ var tlsAlgorithmsByName = map[string]cryptography.Algorithm{
 	"SRP":   {Family: "SRP"},
 
 	// Symmetric encryption and authenticated encryption.
-	"3DES EDE CBC":      cryptography.NewBlockCipher("DES-EDE3-CBC", cryptography.FamilyTripleDES, 0, cryptography.CBC),
-	"AES 128 CBC":       cryptography.NewAES(128, cryptography.CBC),
-	"AES 128 CCM":       cryptography.NewAES(128, cryptography.CCM),
-	"AES 128 CCM 8":     aesCCM8(128),
-	"AES 128 GCM":       cryptography.NewAES(128, cryptography.GCM),
-	"AES 256 CBC":       cryptography.NewAES(256, cryptography.CBC),
-	"AES 256 CCM":       cryptography.NewAES(256, cryptography.CCM),
-	"AES 256 CCM 8":     aesCCM8(256),
-	"AES 256 GCM":       cryptography.NewAES(256, cryptography.GCM),
-	"ARIA 128 CBC":      {Family: "ARIA", KeyLengthBits: 128, Mode: cryptography.CBC},
-	"ARIA 128 GCM":      {Family: "ARIA", KeyLengthBits: 128, Mode: cryptography.GCM},
-	"ARIA 256 CBC":      {Family: "ARIA", KeyLengthBits: 256, Mode: cryptography.CBC},
-	"ARIA 256 GCM":      {Family: "ARIA", KeyLengthBits: 256, Mode: cryptography.GCM},
-	"CAMELLIA 128 CBC":  {Family: "CAMELLIA", KeyLengthBits: 128, Mode: cryptography.CBC},
-	"CAMELLIA 128 GCM":  {Family: "CAMELLIA", KeyLengthBits: 128, Mode: cryptography.GCM},
-	"CAMELLIA 256 CBC":  {Family: "CAMELLIA", KeyLengthBits: 256, Mode: cryptography.CBC},
-	"CAMELLIA 256 GCM":  {Family: "CAMELLIA", KeyLengthBits: 256, Mode: cryptography.GCM},
-	"CHACHA20 POLY1305": {Family: cryptography.FamilyChaCha20, Variant: "Poly1305", KeyLengthBits: 256, TagLengthBits: 128},
-	"DES CBC":           cryptography.NewBlockCipher("DES-CBC", cryptography.FamilyDES, 56, cryptography.CBC),
-	"DES CBC 40":        {Family: cryptography.FamilyDES, KeyLengthBits: 40, Mode: cryptography.CBC},
-	"DES40 CBC":         {Family: cryptography.FamilyDES, KeyLengthBits: 40, Mode: cryptography.CBC},
-	"IDEA CBC":          {Family: "IDEA", KeyLengthBits: 128, Mode: cryptography.CBC},
-	"RC2 CBC 40":        {Family: cryptography.FamilyRC2, KeyLengthBits: 40, Mode: cryptography.CBC},
-	"RC4 128":           {Family: cryptography.FamilyRC4, KeyLengthBits: 128},
-	"RC4 40":            {Family: cryptography.FamilyRC4, KeyLengthBits: 40},
-	"SEED CBC":          {Family: "SEED", KeyLengthBits: 128, Mode: cryptography.CBC},
-	"SM4 CCM":           {Family: "SM4", KeyLengthBits: 128, Mode: cryptography.CCM},
-	"SM4 GCM":           {Family: "SM4", KeyLengthBits: 128, Mode: cryptography.GCM},
+	"AES 128 CCM":      cryptography.NewAES(128, cryptography.CCM),
+	"AES 128 CCM 8":    aesCCM8(128),
+	"AES 256 CCM":      cryptography.NewAES(256, cryptography.CCM),
+	"AES 256 CCM 8":    aesCCM8(256),
+	"ARIA 128 CBC":     {Family: "ARIA", KeyLengthBits: 128, Mode: cryptography.CBC},
+	"ARIA 128 GCM":     cryptography.NewBlockCipher("ARIA-128-GCM", "ARIA", 128, cryptography.GCM),
+	"ARIA 256 CBC":     {Family: "ARIA", KeyLengthBits: 256, Mode: cryptography.CBC},
+	"ARIA 256 GCM":     cryptography.NewBlockCipher("ARIA-256-GCM", "ARIA", 256, cryptography.GCM),
+	"CAMELLIA 128 CBC": {Family: "CAMELLIA", KeyLengthBits: 128, Mode: cryptography.CBC},
+	"CAMELLIA 128 GCM": cryptography.NewBlockCipher("CAMELLIA-128-GCM", "CAMELLIA", 128, cryptography.GCM),
+	"CAMELLIA 256 CBC": {Family: "CAMELLIA", KeyLengthBits: 256, Mode: cryptography.CBC},
+	"CAMELLIA 256 GCM": cryptography.NewBlockCipher("CAMELLIA-256-GCM", "CAMELLIA", 256, cryptography.GCM),
+	"DES CBC 40":       {Family: cryptography.FamilyDES, KeyLengthBits: 40, Mode: cryptography.CBC},
+	"DES40 CBC":        {Family: cryptography.FamilyDES, KeyLengthBits: 40, Mode: cryptography.CBC},
+	"IDEA CBC":         {Family: "IDEA", KeyLengthBits: 128, Mode: cryptography.CBC},
+	"SEED CBC":         {Family: "SEED", KeyLengthBits: 128, Mode: cryptography.CBC},
+	"SM4 CCM":          cryptography.NewBlockCipher("SM4-CCM", "SM4", 128, cryptography.CCM),
+	"SM4 GCM":          cryptography.NewBlockCipher("SM4-GCM", "SM4", 128, cryptography.GCM),
 }
 
 var tlsSignatureAliases = map[string]string{
@@ -203,7 +206,7 @@ var tlsSignatureAliases = map[string]string{
 }
 
 func lookupTLSAlgorithm(name string) cryptography.Algorithm {
-	// Resolve the database's signature and digest labels against shared definitions.
+	// Resolve database aliases against the shared definitions.
 	if signature, found := tlsSignatureAliases[name]; found {
 		algorithm, _ := cryptography.LookupSignatureByName(signature)
 		return algorithm
@@ -213,6 +216,9 @@ func lookupTLSAlgorithm(name string) cryptography.Algorithm {
 	}
 	if digest, found := cryptography.LookupDigestByName(name); found {
 		return digest
+	}
+	if cipher, found := cryptography.LookupCipherByName(tlsCipherAliases[name]); found {
+		return cipher
 	}
 
 	return tlsAlgorithmsByName[name].Clone()
@@ -233,13 +239,6 @@ func describeAlgorithm(name string) cryptography.Algorithm {
 	algorithm.ParameterSet = ""
 	algorithm.OID = ""
 	switch {
-	case strings.HasPrefix(upper, "AES"):
-		algorithm.Primitive = cryptography.BlockCipher
-		if strings.Contains(upper, "GCM") {
-			algorithm.Mode = cryptography.GCM
-		} else if strings.Contains(upper, "CBC") {
-			algorithm.Mode = cryptography.CBC
-		}
 	case strings.HasPrefix(upper, "SHA") && (algorithm.Primitive == "" || algorithm.Primitive == cryptography.Hash):
 		algorithm.Primitive = cryptography.Hash
 		if i := strings.IndexAny(upper, "0123456789"); i != -1 {

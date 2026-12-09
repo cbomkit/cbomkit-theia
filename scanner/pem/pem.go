@@ -320,7 +320,7 @@ func describePBES2(params []byte) *cryptography.KeyEncryption {
 	// Resolve the cipher OID and retain the label of an unknown cipher.
 	cipherOID := scheme.Cipher.Algorithm.String()
 	cipher, found := cryptography.LookupAlgorithm(cipherOID)
-	if !found || cipher.Primitive != cryptography.BlockCipher {
+	if !found || (cipher.Primitive != cryptography.BlockCipher && cipher.Primitive != cryptography.AuthenticatedEncryption) {
 		cipher = cryptography.Algorithm{Name: cipherOID, Primitive: cryptography.Unknown}
 	}
 	describePBES2CipherParameters(&cipher, scheme.Cipher.Parameters.FullBytes)

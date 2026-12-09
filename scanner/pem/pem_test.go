@@ -31,6 +31,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDescribeOpenSSHCipherUsesSharedTripleDES(t *testing.T) {
+	// The OpenSSH alias and PKCS#12 OID identify the same three-key cipher.
+	scheme, found := cryptography.LookupPBEScheme("1.2.840.113549.1.12.1.3")
+	require.True(t, found)
+	require.Equal(t, scheme.Cipher, describeOpenSSHCipher("3des-cbc"))
+}
+
 func TestDescribeKeyLegacyEncryptedRSAKey(t *testing.T) {
 	raw := []byte("-----BEGIN RSA PRIVATE KEY-----\n" +
 		"Proc-Type: 4,ENCRYPTED\n" +
@@ -123,6 +130,7 @@ func TestDescribePBES2ScryptAndGCMParameters(t *testing.T) {
 
 	// Keep the observed values, including GCM's default authentication tag length.
 	encryption := describePBES2(der)
+	require.Equal(t, cryptography.AuthenticatedEncryption, encryption.Cipher.Primitive)
 	require.Equal(t, 256, encryption.Cipher.KeyLengthBits)
 	require.Equal(t, 12, encryption.Cipher.IVLengthBytes)
 	require.Equal(t, 96, encryption.Cipher.TagLengthBits)

@@ -194,6 +194,7 @@ func TestEncryptedPrivateKeyLinksToCipher(t *testing.T) {
 	require.NotNil(t, material.SecuredBy)
 	assert.Equal(t, "Software", material.SecuredBy.Mechanism)
 	assert.Equal(t, cdx.BOMReference(components[1].BOMRef), material.SecuredBy.AlgorithmRef)
+	assert.Equal(t, "3DES-168-CBC", components[1].Name)
 }
 
 // testKeyPEMs holds synthetic PEM encodings of one RSA and one ECDSA key pair.

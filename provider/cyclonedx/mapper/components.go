@@ -39,12 +39,13 @@ func New(version cyclonedx.BOMVersion) Mapper {
 
 func (m Mapper) algorithmComponent(algorithm cryptography.Algorithm, evidence *cdx.Evidence) cdx.Component {
 	// Map the algorithm details shared by both supported CycloneDX versions.
+	name, family := algorithmIdentity(algorithm)
 	properties := &cdx.CryptoAlgorithmProperties{
 		Primitive:              cdx.CryptoPrimitive(algorithm.Primitive),
-		ParameterSetIdentifier: algorithm.ParameterSet,
+		ParameterSetIdentifier: algorithmParameterSet(algorithm),
 		Mode:                   cdx.CryptoAlgorithmMode(algorithm.Mode),
 	}
-	m.setAlgorithmCurve(properties, algorithm.Curve)
+	m.setVersionedAlgorithmProperties(properties, algorithm.Curve, family)
 	switch algorithm.Padding {
 	case cryptography.PKCS1v15:
 		properties.Padding = cdx.CryptoPaddingPKCS1v15
@@ -62,7 +63,7 @@ func (m Mapper) algorithmComponent(algorithm cryptography.Algorithm, evidence *c
 	// Give the algorithm a BOM reference for use by the plugin's other components.
 	return cdx.Component{
 		Type:   cdx.ComponentTypeCryptographicAsset,
-		Name:   algorithm.Name,
+		Name:   name,
 		BOMRef: uuid.NewString(),
 		CryptoProperties: &cdx.CryptoProperties{
 			AssetType:           cdx.CryptoAssetTypeAlgorithm,
@@ -73,12 +74,13 @@ func (m Mapper) algorithmComponent(algorithm cryptography.Algorithm, evidence *c
 	}
 }
 
-func (m Mapper) setAlgorithmCurve(properties *cdx.CryptoAlgorithmProperties, curve cryptography.Curve) {
-	// Use the registered identifier when the selected schema supports it.
+func (m Mapper) setVersionedAlgorithmProperties(properties *cdx.CryptoAlgorithmProperties, curve cryptography.Curve, family string) {
+	// Add the registered family and curve identifiers when supported by the schema.
 	switch m.version {
 	case cyclonedx.BOMVersion16:
 		properties.Curve = string(curve)
 	case cyclonedx.BOMVersion17:
+		properties.AlgorithmFamily = family
 		if registered := registeredCurveName(curve); registered != "" {
 			properties.EllipticCurve = registered
 		} else {

@@ -19,7 +19,6 @@ package javasecurity
 import (
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -255,12 +254,8 @@ func (javaSecurity *JavaSecurity) analyse(fs filesystem.Filesystem) error {
 	if overridden && additionalSecurityProperties != nil {
 		javaSecurity.properties.Merge(additionalSecurityProperties)
 	}
-	// tls and algorithm restriction
-	restrictions, err := javaSecurity.extractTLSRules()
-	if err != nil {
-		return err
-	}
-	javaSecurity.tlsDisabledAlgorithms = restrictions
+	// Load the TLS policy after applying security property overrides.
+	javaSecurity.tlsDisabledAlgorithms = javaSecurity.extractTLSRules()
 
 	return nil
 }
@@ -327,100 +322,6 @@ func (javaSecurity *JavaSecurity) updateComponent(component *cdx.Component, comp
 	}
 	*component.Properties = append(*component.Properties, props...)
 	return nil
-}
-
-// Recursively get all comma-separated values of the property key. Recursion is necessary since values can include
-// "include" directives which refer to other properties and include them in this property.
-func (javaSecurity *JavaSecurity) extractValuesForKey(key string) (values []string, err error) {
-	fullString, ok := javaSecurity.properties.Get(key)
-	if ok {
-		values = strings.Split(fullString, ",")
-		for i, value := range values {
-			values[i] = strings.TrimSpace(value)
-		}
-	}
-	return values, nil
-}
-
-// Parses the TLS Rules from the java.security file
-// Returns a joined list of errors which occurred during parsing of algorithms
-func (javaSecurity *JavaSecurity) extractTLSRules() ([]AlgorithmRestriction, error) {
-	log.WithField("path", javaSecurity.path).Debug("Extracting TLS rules from java.security file")
-
-	algorithms, err := javaSecurity.extractValuesForKey("jdk.tls.disabledAlgorithms")
-	if err != nil {
-		return nil, err
-	}
-
-	if len(algorithms) == 0 {
-		return nil, err
-	}
-
-	var algorithmRestriction []AlgorithmRestriction
-	for _, algorithm := range algorithms {
-		keySize := 0
-		operator := keySizeOperatorNone
-		name := algorithm
-
-		if strings.Contains(algorithm, "jdkCA") ||
-			strings.Contains(algorithm, "denyAfter") ||
-			strings.Contains(algorithm, "usage") {
-			log.WithField("algorithm", algorithm).Warn("Found constraint in java.security file that is not supported in this version")
-			continue
-		}
-
-		log.WithFields(log.Fields{
-			"algorithm": algorithm,
-			"property":  "jdk.tls.disabledAlgorithms",
-		}).Debug("Found constraint in java.security file")
-
-		if strings.Contains(algorithm, "keySize") {
-			split := strings.Split(algorithm, "keySize")
-			if len(split) > 2 {
-				log.WithField("algorithm", algorithm).Warn("key size check failed; too many elements")
-				continue
-			}
-			name = strings.TrimSpace(split[0])
-			split[1] = strings.TrimSpace(split[1])
-			keyRestrictions := strings.Split(split[1], " ")
-
-			switch keyRestrictions[0] {
-			case "<=":
-				operator = keySizeOperatorLowerEqual
-			case "<":
-				operator = keySizeOperatorLower
-			case "==":
-				operator = keySizeOperatorEqual
-			case "!=":
-				operator = keySizeOperatorNotEqual
-			case ">=":
-				operator = keySizeOperatorGreaterEqual
-			case ">":
-				operator = keySizeOperatorGreater
-			case "":
-				operator = keySizeOperatorNone
-			default:
-				log.WithFields(log.Fields{
-					"algorithm":       algorithm,
-					"keySizeOperator": keyRestrictions[0],
-				}).Warn("Could not analyse the keySizeOperator")
-				continue
-			}
-
-			keySize, err = strconv.Atoi(keyRestrictions[1])
-			if err != nil {
-				log.WithField("algorithm", algorithm).Warn("Could not extract key size")
-				continue
-			}
-		}
-
-		algorithmRestriction = append(algorithmRestriction, AlgorithmRestriction{
-			algorithm:       name,
-			keySize:         keySize,
-			keySizeOperator: operator,
-		})
-	}
-	return algorithmRestriction, nil
 }
 
 // Tries to get a config from the fs and checks the Config for potentially relevant information
