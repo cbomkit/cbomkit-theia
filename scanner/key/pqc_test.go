@@ -19,7 +19,6 @@ package key
 import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
-	"encoding/base64"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -27,7 +26,7 @@ import (
 	"strings"
 	"testing"
 
-	cdx "github.com/CycloneDX/cyclonedx-go"
+	"github.com/cbomkit/cbomkit-theia/scanner/cryptography"
 	"github.com/cbomkit/cbomkit-theia/scanner/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,7 +70,7 @@ func marshalPKCS8PrivateKey(t *testing.T, oid string, parameters asn1.RawValue, 
 
 var nullParameters = asn1.RawValue{FullBytes: []byte{0x05, 0x00}}
 
-func TestGenerateCdxComponentFromPKIXPublicKey(t *testing.T) {
+func TestDescribePKIXPublicKey(t *testing.T) {
 	tests := []struct {
 		name      string
 		oid       string
@@ -87,20 +86,24 @@ func TestGenerateCdxComponentFromPKIXPublicKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			der := marshalPKIXPublicKey(t, tt.oid, asn1.RawValue{}, make([]byte, tt.size), tt.size*8)
 
-			component, err := GenerateCdxComponentFromPKIXPublicKey(der)
+			material, err := DescribePKIXPublicKey(der)
 			require.NoError(t, err)
-			assert.Equal(t, tt.component, component.Name)
-			assert.Equal(t, tt.oid, component.CryptoProperties.OID)
-			props := component.CryptoProperties.RelatedCryptoMaterialProperties
-			assert.Equal(t, cdx.RelatedCryptoMaterialTypePublicKey, props.Type)
-			require.NotNil(t, props.Size)
-			assert.Equal(t, tt.size*8, *props.Size)
-			assert.Equal(t, base64.StdEncoding.EncodeToString(der), props.Value)
+			algorithm, ok := cryptography.LookupAlgorithm(tt.oid)
+			require.True(t, ok)
+
+			// The key finding carries the full algorithm entry used to validate it.
+			assert.Equal(t, algorithm, material.Algorithm)
+			assert.Equal(t, tt.component, material.Algorithm.Name)
+			assert.Equal(t, tt.oid, material.Algorithm.OID)
+			assert.False(t, material.Private)
+			require.NotNil(t, material.SizeBits)
+			assert.Equal(t, tt.size*8, *material.SizeBits)
+			assert.Equal(t, der, material.PublicDER)
 		})
 	}
 }
 
-func TestGenerateCdxComponentFromPKIXPublicKeyRejectsInvalidKeys(t *testing.T) {
+func TestDescribePKIXPublicKeyRejectsInvalidKeys(t *testing.T) {
 	tests := []struct {
 		name string
 		der  func(t *testing.T) []byte
@@ -121,7 +124,7 @@ func TestGenerateCdxComponentFromPKIXPublicKeyRejectsInvalidKeys(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := GenerateCdxComponentFromPKIXPublicKey(tt.der(t))
+			_, err := DescribePKIXPublicKey(tt.der(t))
 			assert.ErrorIs(t, err, errors.ErrUnknownKeyAlgorithm)
 		})
 	}
@@ -137,7 +140,7 @@ func readPEMFixture(t *testing.T, name string) []byte {
 	return block.Bytes
 }
 
-func TestGenerateCdxComponentFromPKIXPublicKeyRFCExamples(t *testing.T) {
+func TestDescribePKIXPublicKeyRFCExamples(t *testing.T) {
 	tests := []struct {
 		file      string
 		component string
@@ -154,17 +157,17 @@ func TestGenerateCdxComponentFromPKIXPublicKeyRFCExamples(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
-			component, err := GenerateCdxComponentFromPKIXPublicKey(readPEMFixture(t, tt.file))
+			material, err := DescribePKIXPublicKey(readPEMFixture(t, tt.file))
 			require.NoError(t, err)
-			assert.Equal(t, tt.component, component.Name)
-			assert.Equal(t, tt.oid, component.CryptoProperties.OID)
-			require.NotNil(t, component.CryptoProperties.RelatedCryptoMaterialProperties.Size)
-			assert.Equal(t, tt.size, *component.CryptoProperties.RelatedCryptoMaterialProperties.Size)
+			assert.Equal(t, tt.component, material.Algorithm.Name)
+			assert.Equal(t, tt.oid, material.Algorithm.OID)
+			require.NotNil(t, material.SizeBits)
+			assert.Equal(t, tt.size, *material.SizeBits)
 		})
 	}
 }
 
-func TestGenerateCdxComponentFromPKCS8PrivateKeyRFCExamples(t *testing.T) {
+func TestDescribePKCS8PrivateKeyRFCExamples(t *testing.T) {
 	tests := []struct {
 		file      string
 		component string
@@ -183,18 +186,17 @@ func TestGenerateCdxComponentFromPKCS8PrivateKeyRFCExamples(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
-			component, err := GenerateCdxComponentFromPKCS8PrivateKey(readPEMFixture(t, tt.file))
+			material, err := DescribePKCS8PrivateKey(readPEMFixture(t, tt.file))
 			require.NoError(t, err)
-			assert.Equal(t, tt.component, component.Name)
-			assert.Equal(t, tt.oid, component.CryptoProperties.OID)
-			props := component.CryptoProperties.RelatedCryptoMaterialProperties
-			assert.Equal(t, cdx.RelatedCryptoMaterialTypePrivateKey, props.Type)
-			assert.Empty(t, props.Value, "the private key value must not be included")
+			assert.Equal(t, tt.component, material.Algorithm.Name)
+			assert.Equal(t, tt.oid, material.Algorithm.OID)
+			assert.True(t, material.Private)
+			assert.Empty(t, material.PublicDER, "the private key value must not be included")
 		})
 	}
 }
 
-func TestGenerateCdxComponentFromPKCS8PrivateKeyRejectsInvalidKeys(t *testing.T) {
+func TestDescribePKCS8PrivateKeyRejectsInvalidKeys(t *testing.T) {
 	mldsa65 := "2.16.840.1.101.3.4.3.18"
 	seed := func(size int) []byte {
 		der, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, Bytes: make([]byte, size)})
@@ -214,7 +216,7 @@ func TestGenerateCdxComponentFromPKCS8PrivateKeyRejectsInvalidKeys(t *testing.T)
 
 	// The synthetic keys with the right sizes are accepted, so the cases below only fail on the change they make.
 	for _, valid := range [][]byte{seed(32), expanded(4032), both(32, 4032)} {
-		_, err := GenerateCdxComponentFromPKCS8PrivateKey(marshalPKCS8PrivateKey(t, mldsa65, asn1.RawValue{}, valid))
+		_, err := DescribePKCS8PrivateKey(marshalPKCS8PrivateKey(t, mldsa65, asn1.RawValue{}, valid))
 		require.NoError(t, err)
 	}
 
@@ -235,7 +237,7 @@ func TestGenerateCdxComponentFromPKCS8PrivateKeyRejectsInvalidKeys(t *testing.T)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := GenerateCdxComponentFromPKCS8PrivateKey(tt.der)
+			_, err := DescribePKCS8PrivateKey(tt.der)
 			assert.ErrorIs(t, err, errors.ErrUnknownKeyAlgorithm)
 		})
 	}

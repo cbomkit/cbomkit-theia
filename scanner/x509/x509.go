@@ -20,141 +20,77 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
-	"encoding/base64"
 	goerrors "errors"
 	"fmt"
-	"path/filepath"
-	"strings"
-	"time"
+	"slices"
 
+	"github.com/cbomkit/cbomkit-theia/scanner/cryptography"
 	"github.com/cbomkit/cbomkit-theia/scanner/errors"
 	"github.com/cbomkit/cbomkit-theia/scanner/key"
-
-	"github.com/google/uuid"
-
-	cdx "github.com/CycloneDX/cyclonedx-go"
 )
 
-// CertificateWithMetadata An X.509 certificate with additional metadata that is not part of the x509.Certificate struct
-type CertificateWithMetadata struct {
-	*x509.Certificate
-	path   string
-	format string
-}
-
-// NewX509CertificateWithMetadata Create a new x509CertificateWithMetadata from a x509.Certificate and a path
-func NewX509CertificateWithMetadata(cert *x509.Certificate, path string) (*CertificateWithMetadata, error) {
-	if cert == nil {
-		return nil, fmt.Errorf("certificate is nil")
-	}
-	return &CertificateWithMetadata{
-		cert,
-		path,
-		"X.509",
-	}, nil
-}
-
-// Path Get the location in the filesystem this certificate was found at
-func (x509CertificateWithMetadata *CertificateWithMetadata) Path() string {
-	return x509CertificateWithMetadata.path
-}
-
-// ParseCertificatesToX509CertificateWithMetadata Convenience function to parse der bytes into a slice of x509CertificateWithMetadata
-func ParseCertificatesToX509CertificateWithMetadata(der []byte, path string) ([]*CertificateWithMetadata, error) {
-	certs, err := x509.ParseCertificates(der)
+// ParseCertificates decodes a DER sequence and describes each certificate it contains.
+// Rejected findings are returned separately from failures to decode the sequence.
+func ParseCertificates(der []byte, path string) (certificates []cryptography.Certificate, rejected []error, err error) {
+	parsed, err := x509.ParseCertificates(der)
 	if err != nil {
-		return make([]*CertificateWithMetadata, 0), err
+		return nil, nil, err
 	}
 
-	certsWithMetadata := make([]*CertificateWithMetadata, 0, len(certs))
+	certificates, rejected = DescribeCertificates(parsed, path)
+	return certificates, rejected, nil
+}
 
-	for _, cert := range certs {
-		certWithMetadata, err := NewX509CertificateWithMetadata(cert, path)
+// DescribeCertificates extracts findings and reports errors for individual certificates.
+func DescribeCertificates(parsed []*x509.Certificate, path string) (certificates []cryptography.Certificate, rejected []error) {
+	certificates = make([]cryptography.Certificate, 0, len(parsed))
+	for _, cert := range parsed {
+		finding, err := describeCertificate(cert, path)
 		if err != nil {
-			return certsWithMetadata, err
+			rejected = append(rejected, err)
+			continue
 		}
-		certsWithMetadata = append(certsWithMetadata, certWithMetadata)
+		certificates = append(certificates, finding)
 	}
-
-	return certsWithMetadata, err
+	return certificates, rejected
 }
 
-func GenerateCdxComponents(certificateWithMetadata *CertificateWithMetadata) (*[]cdx.Component, *map[cdx.BOMReference][]string, error) {
-	// Creating BOM Components
-	components := make([]cdx.Component, 0)
-	dependencyMap := make(map[cdx.BOMReference][]string)
+func describeCertificate(cert *x509.Certificate, path string) (cryptography.Certificate, error) {
+	if cert == nil {
+		return cryptography.Certificate{}, fmt.Errorf("certificate is nil")
+	}
 
-	// model the certificate algorithm as cdx component
-	certificate := certificateWithMetadata.getCertificateComponent()
-	// model the algorithm with which the issuer signed the certificate as a cdx component graph.
-	// For example, a SHA256-RSA-signed cert results in (1) "SHA256-RSA", (2) "RSA", and (3) "SHA256" components,
-	// with a dependency that (1) dependsOn (2) and (3).
-	signatureAlgorithm, err := certificateWithMetadata.getSignatureAlgorithmComponent()
+	// Inspect the signature and key independently, including support for unknown OIDs.
+	signature, err := certificateSignature(cert)
 	if err != nil {
-		return nil, nil, err
+		return cryptography.Certificate{}, err
 	}
-	if signatureAlgorithm.hashAndSignature != nil {
-		if signatureAlgorithm.signature != nil {
-			dependencyMap[cdx.BOMReference(signatureAlgorithm.hashAndSignature.BOMRef)] = append(dependencyMap[cdx.BOMReference(signatureAlgorithm.hashAndSignature.BOMRef)], signatureAlgorithm.signature.BOMRef)
-			components = append(components, *signatureAlgorithm.signature)
-		}
-		if signatureAlgorithm.hash != nil {
-			dependencyMap[cdx.BOMReference(signatureAlgorithm.hashAndSignature.BOMRef)] = append(dependencyMap[cdx.BOMReference(signatureAlgorithm.hashAndSignature.BOMRef)], signatureAlgorithm.hash.BOMRef)
-			components = append(components, *signatureAlgorithm.hash)
-		}
-		certificate.CryptoProperties.CertificateProperties.SignatureAlgorithmRef = cdx.BOMReference(signatureAlgorithm.hashAndSignature.BOMRef)
-		components = append(components, *signatureAlgorithm.hashAndSignature)
-	}
-	// model the algorithm corresponding to the public key on the certificate
-	publicKeyAlgorithm, err := certificateWithMetadata.getPublicKeyAlgorithmComponent()
+	keyAlgorithm, err := publicKeyAlgorithm(cert)
 	if err != nil {
-		return nil, nil, err
+		return cryptography.Certificate{}, err
 	}
-	components = append(components, publicKeyAlgorithm)
-	// model the public key
-	publicKey, err := certificateWithMetadata.getPublicKeyComponent()
-	if err != nil {
-		return nil, nil, err
-	}
-	// add dependency to public key algorithm
-	publicKey.CryptoProperties.RelatedCryptoMaterialProperties.AlgorithmRef = cdx.BOMReference(publicKeyAlgorithm.BOMRef)
-	// add certificate dependency to public key
-	certificate.CryptoProperties.CertificateProperties.SubjectPublicKeyRef = cdx.BOMReference(publicKey.BOMRef)
-	components = append(components, publicKey)
-	components = append(components, certificate)
 
-	return &components, &dependencyMap, nil
-}
+	// Fall back to SubjectPublicKeyInfo when the standard library cannot identify the key.
+	publicKey, err := key.DescribeKey(cert.PublicKey)
+	if goerrors.Is(err, errors.ErrUnknownKeyAlgorithm) {
+		publicKey, err = publicKeyFromDER(cert)
+	}
+	if err != nil {
+		return cryptography.Certificate{}, err
+	}
 
-// Generate the CycloneDX component for the certificate
-func (x509CertificateWithMetadata *CertificateWithMetadata) getCertificateComponent() cdx.Component {
 	// Resolve names for certificates that put the subject or issuer in other DN attributes.
-	subjectName := commonNameOrDistinguishedName(x509CertificateWithMetadata.Subject)
-	issuerName := commonNameOrDistinguishedName(x509CertificateWithMetadata.Issuer)
-
-	// Record the certificate metadata and its location in the scan.
-	return cdx.Component{
-		Type:   cdx.ComponentTypeCryptographicAsset,
-		Name:   subjectName,
-		BOMRef: uuid.New().String(),
-		CryptoProperties: &cdx.CryptoProperties{
-			AssetType: cdx.CryptoAssetTypeCertificate,
-			CertificateProperties: &cdx.CertificateProperties{
-				SubjectName:          subjectName,
-				IssuerName:           issuerName,
-				NotValidBefore:       x509CertificateWithMetadata.NotBefore.Format(time.RFC3339),
-				NotValidAfter:        x509CertificateWithMetadata.NotAfter.Format(time.RFC3339),
-				CertificateFormat:    x509CertificateWithMetadata.format,
-				CertificateExtension: strings.TrimPrefix(filepath.Ext(x509CertificateWithMetadata.path), "."),
-			},
-		},
-		Evidence: &cdx.Evidence{
-			Occurrences: &[]cdx.EvidenceOccurrence{
-				{
-					Location: x509CertificateWithMetadata.path,
-				}},
-		},
-	}
+	return cryptography.Certificate{
+		Path:         path,
+		Format:       "X.509",
+		Subject:      commonNameOrDistinguishedName(cert.Subject),
+		Issuer:       commonNameOrDistinguishedName(cert.Issuer),
+		NotBefore:    cert.NotBefore,
+		NotAfter:     cert.NotAfter,
+		Signature:    signature,
+		KeyAlgorithm: keyAlgorithm,
+		PublicKey:    *publicKey,
+	}, nil
 }
 
 func commonNameOrDistinguishedName(name pkix.Name) string {
@@ -164,246 +100,48 @@ func commonNameOrDistinguishedName(name pkix.Name) string {
 	return name.String()
 }
 
-type signatureAlgorithmResult struct {
-	hashAndSignature *cdx.Component // the composite signature algorithm, e.g. "SHA256-RSA"
-	hash             *cdx.Component // the hash algorithm (if present), e.g. "SHA256"
-	signature        *cdx.Component // the signature algorithm, e.g "RSA"
-
-}
-
-// Generate the CycloneDX components for the algorithm used by the issuer to sign this certificate
-func (x509CertificateWithMetadata *CertificateWithMetadata) getSignatureAlgorithmComponent() (signatureAlgorithmResult, error) {
-	path := x509CertificateWithMetadata.path
-	hashAndSignature := getGenericSignatureAlgorithmComponent(path)
-	hashAndSignature.Name = x509CertificateWithMetadata.SignatureAlgorithm.String()
-	switch x509CertificateWithMetadata.SignatureAlgorithm {
-	case x509.MD2WithRSA:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.Padding = cdx.CryptoPaddingPKCS1v15
-		hashAndSignature.CryptoProperties.OID = "1.2.840.113549.1.1.2"
-		hash := getMD2AlgorithmComponent(path)
-		signature := getRSASignatureAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.MD5WithRSA:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.Padding = cdx.CryptoPaddingPKCS1v15
-		hashAndSignature.CryptoProperties.OID = "1.2.840.113549.1.1.4"
-		hash := getMD5AlgorithmComponent(path)
-		signature := getRSASignatureAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.SHA1WithRSA:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "160"
-		hashAndSignature.CryptoProperties.AlgorithmProperties.Padding = cdx.CryptoPaddingPKCS1v15
-		hashAndSignature.CryptoProperties.OID = "1.2.840.113549.1.1.5"
-		hash := getSHA1AlgorithmComponent(path)
-		signature := getRSASignatureAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.SHA256WithRSA:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "256"
-		hashAndSignature.CryptoProperties.AlgorithmProperties.Padding = cdx.CryptoPaddingPKCS1v15
-		hashAndSignature.CryptoProperties.OID = "1.2.840.113549.1.1.11"
-		hash := getSHA256AlgorithmComponent(path)
-		signature := getRSASignatureAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.SHA384WithRSA:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "384"
-		hashAndSignature.CryptoProperties.AlgorithmProperties.Padding = cdx.CryptoPaddingPKCS1v15
-		hashAndSignature.CryptoProperties.OID = "1.2.840.113549.1.1.12"
-		hash := getSHA384AlgorithmComponent(path)
-		signature := getRSASignatureAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.SHA512WithRSA:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "512"
-		hashAndSignature.CryptoProperties.AlgorithmProperties.Padding = cdx.CryptoPaddingPKCS1v15
-		hashAndSignature.CryptoProperties.OID = "1.2.840.113549.1.1.13"
-		hash := getSHA512AlgorithmComponent(path)
-		signature := getRSASignatureAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.DSAWithSHA1:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "160"
-		hashAndSignature.CryptoProperties.OID = "1.2.840.10040.4.3"
-		hash := getSHA1AlgorithmComponent(path)
-		signature := getDSAAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.DSAWithSHA256:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "256"
-		hashAndSignature.CryptoProperties.OID = "2.16.840.1.101.3.4.3.2"
-		hash := getSHA256AlgorithmComponent(path)
-		signature := getDSAAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.ECDSAWithSHA1:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "160"
-		hashAndSignature.CryptoProperties.OID = "1.2.840.10045.4.1"
-		hash := getSHA1AlgorithmComponent(path)
-		signature := getECDSAAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.ECDSAWithSHA256:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "256"
-		hashAndSignature.CryptoProperties.OID = "1.2.840.10045.4.3.2"
-		hash := getSHA256AlgorithmComponent(path)
-		signature := getECDSAAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.ECDSAWithSHA384:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "384"
-		hashAndSignature.CryptoProperties.OID = "1.2.840.10045.4.3.3"
-		hash := getSHA384AlgorithmComponent(path)
-		signature := getECDSAAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.ECDSAWithSHA512:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "512"
-		hashAndSignature.CryptoProperties.OID = "1.2.840.10045.4.3.4"
-		hash := getSHA512AlgorithmComponent(path)
-		signature := getECDSAAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.SHA256WithRSAPSS:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "256"
-		hashAndSignature.CryptoProperties.AlgorithmProperties.Padding = cdx.CryptoPaddingOther
-		hashAndSignature.CryptoProperties.OID = "1.2.840.113549.1.1.10"
-		hash := getSHA256AlgorithmComponent(path)
-		signature := getRSASignatureAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.SHA384WithRSAPSS:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "384"
-		hashAndSignature.CryptoProperties.AlgorithmProperties.Padding = cdx.CryptoPaddingOther
-		hashAndSignature.CryptoProperties.OID = "1.2.840.113549.1.1.10"
-		hash := getSHA384AlgorithmComponent(path)
-		signature := getRSASignatureAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.SHA512WithRSAPSS:
-		hashAndSignature.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "512"
-		hashAndSignature.CryptoProperties.AlgorithmProperties.Padding = cdx.CryptoPaddingOther
-		hashAndSignature.CryptoProperties.OID = "1.2.840.113549.1.1.10"
-		hash := getSHA512AlgorithmComponent(path)
-		signature := getRSASignatureAlgorithmComponent(path)
-
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             &hash,
-			signature:        &signature,
-		}, nil
-	case x509.PureEd25519:
-		// Since there is no hash, Ed25519 *is* the composite hashAndSignature algorithm
-		hashAndSignature = getEd25519AlgorithmComponent(path)
-		return signatureAlgorithmResult{
-			hashAndSignature: &hashAndSignature,
-			hash:             nil, // No hash, see: https://datatracker.ietf.org/doc/html/rfc8032#section-4
-			signature:        nil,
-		}, nil
-	default:
-		// Read the signature identifier and value for algorithms outside the cases above.
-		identifier, signatureValue, err := x509CertificateWithMetadata.readCertificateSignature()
-		if err != nil {
-			return signatureAlgorithmResult{}, fmt.Errorf("%w: %v", errors.ErrX509UnknownAlgorithm, err)
-		}
-
-		// Start with the OID and add metadata from the matching algorithm definition.
-		oid := identifier.Algorithm.String()
-		hashAndSignature = getSignatureAlgorithmComponentFromOID(path, oid)
-		if definition, found := signatureAlgorithmDefinitionsByOID[oid]; found {
-			if err := definition.validateSignature(identifier, signatureValue.BitLength); err != nil {
-				return signatureAlgorithmResult{}, fmt.Errorf("%w: %v", errors.ErrX509UnknownAlgorithm, err)
-			}
-			definition.applyToComponent(&hashAndSignature)
-		}
-
-		// Model the signature algorithm as a single component.
-		return signatureAlgorithmResult{hashAndSignature: &hashAndSignature}, nil
+func certificateSignature(cert *x509.Certificate) (cryptography.Algorithm, error) {
+	// Use the scheme identified by crypto/x509, including the distinct RSA-PSS parameter sets.
+	if cert.SignatureAlgorithm == x509.PureEd25519 {
+		return ed25519Algorithm(), nil
 	}
-}
-
-// Generate the CycloneDX component for the public key
-func (x509CertificateWithMetadata *CertificateWithMetadata) getPublicKeyComponent() (cdx.Component, error) {
-	component, err := key.GenerateCdxComponent(x509CertificateWithMetadata.PublicKey)
-	if goerrors.Is(err, errors.ErrUnknownKeyAlgorithm) {
-		// crypto/x509 does not know every algorithm (e.g., ML-DSA before Go 1.27 or SLH-DSA),
-		// so describe the key by the OID in the certificate
-		component, err = x509CertificateWithMetadata.getPublicKeyComponentFromDER()
+	name := cert.SignatureAlgorithm.String()
+	lookupName := name
+	if cert.SignatureAlgorithm == x509.MD2WithRSA {
+		lookupName = "MD2-RSA"
 	}
+	if algorithm, ok := cryptography.LookupSignatureByName(lookupName); ok {
+		algorithm.Name = name
+		return algorithm, nil
+	}
+
+	// Read the signature identifier and value for algorithms decoded without a known scheme.
+	identifier, signatureValue, err := readCertificateSignature(cert)
 	if err != nil {
-		return cdx.Component{}, err
+		return cryptography.Algorithm{}, fmt.Errorf("%w: %v", errors.ErrX509UnknownAlgorithm, err)
 	}
 
-	component.Evidence = &cdx.Evidence{
-		Occurrences: &[]cdx.EvidenceOccurrence{
-			{Location: x509CertificateWithMetadata.path},
-		},
+	// Use the registered definition when available and preserve the OID otherwise.
+	oid := identifier.Algorithm.String()
+	if algorithm, found := lookupSignatureAlgorithm(oid); found {
+		if err := validateSignature(algorithm, identifier, signatureValue.BitLength); err != nil {
+			return cryptography.Algorithm{}, fmt.Errorf("%w: %v", errors.ErrX509UnknownAlgorithm, err)
+		}
+		return algorithm, nil
 	}
-	return *component, nil
+	return cryptography.Algorithm{
+		Name:      oid,
+		OID:       oid,
+		Primitive: cryptography.Signature,
+		Functions: []cryptography.Function{cryptography.Sign},
+	}, nil
 }
 
-// Generate the CycloneDX component for the algorithm corresponding to the public key on this certificate
-func (x509CertificateWithMetadata *CertificateWithMetadata) getPublicKeyAlgorithmComponent() (cdx.Component, error) {
-	switch x509CertificateWithMetadata.PublicKeyAlgorithm {
+// publicKeyAlgorithm describes the algorithm corresponding to the certificate key.
+func publicKeyAlgorithm(cert *x509.Certificate) (cryptography.Algorithm, error) {
+	switch cert.PublicKeyAlgorithm {
 	case x509.RSA:
-		keyUsage := x509CertificateWithMetadata.KeyUsage
+		keyUsage := cert.KeyUsage
 		// If the Key Usage extension is present, includes a signature usage,
 		// and does not include "KeyEncipherment", we conclude it is a signature-only RSA key.
 		if keyUsage != 0 &&
@@ -411,29 +149,24 @@ func (x509CertificateWithMetadata *CertificateWithMetadata) getPublicKeyAlgorith
 				keyUsage&x509.KeyUsageCRLSign+
 				keyUsage&x509.KeyUsageCertSign > 0) &&
 			(keyUsage&x509.KeyUsageKeyEncipherment == 0) {
-			return getRSASignatureAlgorithmComponent(x509CertificateWithMetadata.path), nil
+			return signingPrimitive("RSA"), nil
 
 		}
-		return getRSAPKEAlgorithmComponent(x509CertificateWithMetadata.path), nil
+		return rsaEncryptionAlgorithm(), nil
 	case x509.DSA:
-		return getDSAAlgorithmComponent(x509CertificateWithMetadata.path), nil
+		return signingPrimitive("DSA"), nil
 	case x509.ECDSA:
-		return getECDSAAlgorithmComponent(x509CertificateWithMetadata.path), nil
+		return signingPrimitive("ECDSA"), nil
 	case x509.Ed25519:
-		return getEd25519AlgorithmComponent(x509CertificateWithMetadata.path), nil
+		return ed25519Algorithm(), nil
 	default:
 		// Resolve algorithms outside the cases above from the certificate's public key info.
-		oid, definition, err := x509CertificateWithMetadata.resolvePublicKeyAlgorithm()
+		algorithm, err := resolvePublicKeyAlgorithm(cert)
 		if err != nil {
-			return cdx.Component{}, fmt.Errorf("%w: %v", errors.ErrX509UnknownAlgorithm, err)
+			return cryptography.Algorithm{}, fmt.Errorf("%w: %v", errors.ErrX509UnknownAlgorithm, err)
 		}
 
-		// Describe the algorithm at the level of detail available for its OID.
-		component := getPublicKeyAlgorithmComponentFromOID(x509CertificateWithMetadata.path, oid)
-		if definition != nil {
-			definition.applyToComponent(&component)
-		}
-		return component, nil
+		return algorithm, nil
 	}
 }
 
@@ -450,227 +183,111 @@ type subjectPublicKeyInfo struct {
 	PublicKey asn1.BitString
 }
 
-func (x509CertificateWithMetadata *CertificateWithMetadata) readCertificateSignature() (pkix.AlgorithmIdentifier, asn1.BitString, error) {
-	var cert certificate
-	if _, err := asn1.Unmarshal(x509CertificateWithMetadata.Raw, &cert); err != nil {
+func readCertificateSignature(cert *x509.Certificate) (pkix.AlgorithmIdentifier, asn1.BitString, error) {
+	var envelope certificate
+	if _, err := asn1.Unmarshal(cert.Raw, &envelope); err != nil {
 		return pkix.AlgorithmIdentifier{}, asn1.BitString{}, err
 	}
-	return cert.SignatureAlgorithm, cert.SignatureValue, nil
+	return envelope.SignatureAlgorithm, envelope.SignatureValue, nil
 }
 
-func (x509CertificateWithMetadata *CertificateWithMetadata) readSubjectPublicKeyInfo() (subjectPublicKeyInfo, error) {
+func readSubjectPublicKeyInfo(cert *x509.Certificate) (subjectPublicKeyInfo, error) {
 	var publicKeyInfo subjectPublicKeyInfo
-	if _, err := asn1.Unmarshal(x509CertificateWithMetadata.RawSubjectPublicKeyInfo, &publicKeyInfo); err != nil {
+	if _, err := asn1.Unmarshal(cert.RawSubjectPublicKeyInfo, &publicKeyInfo); err != nil {
 		return subjectPublicKeyInfo{}, err
 	}
 	return publicKeyInfo, nil
 }
 
-// Resolve the public-key OID and apply any validation rules from its definition.
-func (x509CertificateWithMetadata *CertificateWithMetadata) resolvePublicKeyAlgorithm() (string, *signatureAlgorithmDefinition, error) {
-	// Read the public-key identifier and bit string from the certificate.
-	publicKeyInfo, err := x509CertificateWithMetadata.readSubjectPublicKeyInfo()
-	if err != nil {
-		return "", nil, err
+func lookupSignatureAlgorithm(oid string) (cryptography.Algorithm, bool) {
+	algorithm, ok := cryptography.LookupAlgorithm(oid)
+	return algorithm, ok && algorithm.Primitive == cryptography.Signature
+}
+
+func validateParameters(algorithm cryptography.Algorithm, identifier pkix.AlgorithmIdentifier) error {
+	if algorithm.ParametersMustBeAbsent && len(identifier.Parameters.FullBytes) != 0 {
+		return fmt.Errorf("%s algorithm identifier has parameters, expected none", algorithm.Name)
+	}
+	return nil
+}
+
+func validateSignature(algorithm cryptography.Algorithm, identifier pkix.AlgorithmIdentifier, bitLength int) error {
+	// Check the encoding of the signature algorithm identifier first.
+	if err := validateParameters(algorithm, identifier); err != nil {
+		return err
 	}
 
-	// Keep the OID when no definition is available.
+	// Check the exact bit length when the definition specifies a size.
+	if expectedBits := algorithm.SignatureBytes * 8; expectedBits != 0 && bitLength != expectedBits {
+		return fmt.Errorf("%s signature is %d bits, expected %d bits", algorithm.Name, bitLength, expectedBits)
+	}
+	return nil
+}
+
+// Resolve the public-key OID and apply any validation rules from its definition.
+func resolvePublicKeyAlgorithm(cert *x509.Certificate) (cryptography.Algorithm, error) {
+	// Read the public-key identifier and bit string from the certificate.
+	publicKeyInfo, err := readSubjectPublicKeyInfo(cert)
+	if err != nil {
+		return cryptography.Algorithm{}, err
+	}
+
+	// Resolve known key encodings, including key encapsulation algorithms.
 	oid := publicKeyInfo.Algorithm.Algorithm.String()
-	definition, found := signatureAlgorithmDefinitionsByOID[oid]
+	algorithm, found := cryptography.LookupPublicKeyAlgorithm(oid)
 	if !found {
-		return oid, nil, nil
+		return publicKeyAlgorithmFromOID(oid), nil
 	}
 
 	// Check the parameters and any fixed key size specified by the definition.
-	if err := definition.validateParameters(publicKeyInfo.Algorithm); err != nil {
-		return "", nil, err
+	if err := validateParameters(algorithm, publicKeyInfo.Algorithm); err != nil {
+		return cryptography.Algorithm{}, err
 	}
-	if definition.publicKeySizeBytes > 0 && publicKeyInfo.PublicKey.BitLength != definition.publicKeySizeBytes*8 {
+	if publicKeyInfo.PublicKey.BitLength != algorithm.PublicKeyBytes*8 {
 		size := (publicKeyInfo.PublicKey.BitLength + 7) / 8
-		return "", nil, fmt.Errorf("%s public key is %d bytes, expected %d", definition.name, size, definition.publicKeySizeBytes)
+		return cryptography.Algorithm{}, fmt.Errorf("%s public key is %d bytes, expected %d", algorithm.Name, size, algorithm.PublicKeyBytes)
 	}
-	return oid, &definition, nil
+	return algorithm, nil
 }
 
-// Generate the CycloneDX public-key component from the certificate's public key info.
-func (x509CertificateWithMetadata *CertificateWithMetadata) getPublicKeyComponentFromDER() (*cdx.Component, error) {
-	// Resolve the OID before building the public-key component.
-	oid, definition, err := x509CertificateWithMetadata.resolvePublicKeyAlgorithm()
+// publicKeyFromDER describes the key from the certificate's SubjectPublicKeyInfo.
+func publicKeyFromDER(cert *x509.Certificate) (*cryptography.Key, error) {
+	// Resolve the OID before describing the key.
+	algorithm, err := resolvePublicKeyAlgorithm(cert)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errors.ErrUnknownKeyAlgorithm, err)
 	}
 
-	// Use the OID and encoded key as the baseline for every algorithm.
-	component := &cdx.Component{
-		Type:   cdx.ComponentTypeCryptographicAsset,
-		Name:   oid,
-		BOMRef: uuid.New().String(),
-		CryptoProperties: &cdx.CryptoProperties{
-			AssetType: cdx.CryptoAssetTypeRelatedCryptoMaterial,
-			RelatedCryptoMaterialProperties: &cdx.RelatedCryptoMaterialProperties{
-				Type:   cdx.RelatedCryptoMaterialTypePublicKey,
-				Format: "DER", // The value is the DER encoded SubjectPublicKeyInfo
-				Value:  base64.StdEncoding.EncodeToString(x509CertificateWithMetadata.RawSubjectPublicKeyInfo),
-			},
-			OID: oid,
-		},
+	// Describe the key using its OID, encoded bytes, and any registered size.
+	material := &cryptography.Key{
+		Algorithm: algorithm,
+		PublicDER: slices.Clone(cert.RawSubjectPublicKeyInfo),
 	}
-
-	// Add the algorithm name and any fixed size from its definition.
-	if definition != nil {
-		component.Name = definition.name
-		if definition.publicKeySizeBytes > 0 {
-			size := definition.publicKeySizeBytes * 8
-			component.CryptoProperties.RelatedCryptoMaterialProperties.Size = &size
-		}
+	if algorithm.PublicKeyBytes > 0 {
+		material.SizeBits = new(algorithm.PublicKeyBytes * 8)
 	}
-	return component, nil
+	return material, nil
 }
 
-func getMD2AlgorithmComponent(path string) cdx.Component {
-	comp := getGenericHashAlgorithmComponent(path)
-	comp.Name = "MD2"
-	comp.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "2"
-	comp.CryptoProperties.AlgorithmProperties.Padding = cdx.CryptoPaddingOther
-	return comp
+func signingPrimitive(name string) cryptography.Algorithm {
+	algorithm, _ := cryptography.LookupSignatureByName(name)
+	return algorithm
 }
 
-func getMD5AlgorithmComponent(path string) cdx.Component {
-	comp := getGenericHashAlgorithmComponent(path)
-	comp.Name = "MD5"
-	comp.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "5"
-	return comp
+func rsaEncryptionAlgorithm() cryptography.Algorithm {
+	algorithm := signingPrimitive("RSA")
+	algorithm.Primitive = cryptography.PublicKeyEncryption
+	algorithm.Functions = []cryptography.Function{cryptography.Encapsulate, cryptography.Decapsulate, cryptography.Sign}
+	return algorithm
 }
 
-func getSHA1AlgorithmComponent(path string) cdx.Component {
-	comp := getGenericHashAlgorithmComponent(path)
-	comp.Name = "SHA1"
-	comp.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "1"
-	return comp
+func ed25519Algorithm() cryptography.Algorithm {
+	algorithm, _ := lookupSignatureAlgorithm("1.3.101.112")
+	algorithm.Functions = []cryptography.Function{cryptography.Sign}
+	return algorithm
 }
 
-func getSHA256AlgorithmComponent(path string) cdx.Component {
-	comp := getGenericHashAlgorithmComponent(path)
-	comp.Name = "SHA256"
-	comp.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "256"
-	return comp
-}
-
-func getSHA384AlgorithmComponent(path string) cdx.Component {
-	comp := getGenericHashAlgorithmComponent(path)
-	comp.Name = "SHA384"
-	comp.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "384"
-	return comp
-}
-
-func getSHA512AlgorithmComponent(path string) cdx.Component {
-	comp := getGenericHashAlgorithmComponent(path)
-	comp.Name = "SHA512"
-	comp.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier = "512"
-	return comp
-}
-
-func getRSASignatureAlgorithmComponent(path string) cdx.Component {
-	comp := getGenericSignatureAlgorithmComponent(path)
-	comp.Name = "RSA"
-	comp.CryptoProperties.OID = "1.2.840.113549.1.1.1"
-	return comp
-}
-
-func getRSAPKEAlgorithmComponent(path string) cdx.Component {
-	comp := getGenericPublicKeyAlgorithmComponent(path)
-	comp.Name = "RSA"
-	comp.CryptoProperties.AlgorithmProperties.Primitive = cdx.CryptoPrimitivePKE
-	comp.CryptoProperties.AlgorithmProperties.CryptoFunctions = &[]cdx.CryptoFunction{cdx.CryptoFunctionEncapsulate, cdx.CryptoFunctionDecapsulate, cdx.CryptoFunctionSign}
-	comp.CryptoProperties.OID = "1.2.840.113549.1.1.1"
-	return comp
-}
-
-func getDSAAlgorithmComponent(path string) cdx.Component {
-	comp := getGenericSignatureAlgorithmComponent(path)
-	comp.Name = "DSA"
-	comp.CryptoProperties.OID = "1.2.840.10040.4.1"
-	return comp
-}
-
-func getECDSAAlgorithmComponent(path string) cdx.Component {
-	comp := getGenericSignatureAlgorithmComponent(path)
-	comp.Name = "ECDSA"
-	comp.CryptoProperties.OID = "1.2.840.10045.2.1"
-	return comp
-}
-
-func getEd25519AlgorithmComponent(path string) cdx.Component {
-	comp := getGenericSignatureAlgorithmComponent(path)
-	comp.Name = "Ed25519"
-	comp.CryptoProperties.AlgorithmProperties.Curve = "Ed25519" // https://datatracker.ietf.org/doc/html/rfc8032
-	comp.CryptoProperties.OID = "1.3.101.112"
-	return comp
-}
-
-// Generate the CycloneDX component for a signature algorithm we only know by its OID. Whatever the OID
-// is, in the signature algorithm of a certificate it signs, so the primitive is known.
-func getSignatureAlgorithmComponentFromOID(path string, oid string) cdx.Component {
-	comp := getGenericSignatureAlgorithmComponent(path)
-	comp.Name = oid
-	comp.CryptoProperties.OID = oid
-	return comp
-}
-
-// Generate the CycloneDX component for a public key algorithm we only know by its OID.
-// NOTE: Without knowing the algorithm we cannot know whether it signs, encapsulates a key or does
-// something else, so neither the primitive nor the cryptoFunctions are claimed.
-func getPublicKeyAlgorithmComponentFromOID(path string, oid string) cdx.Component {
-	comp := getGenericPublicKeyAlgorithmComponent(path)
-	comp.Name = oid
-	comp.CryptoProperties.OID = oid
-	return comp
-}
-
-// Generate a generic CycloneDX component a public key algorithm.
-// NOTE: This generic  component does not include the primitive or cryptoFunctions fields, since these may be KeyUsage dependent.
-func getGenericPublicKeyAlgorithmComponent(path string) cdx.Component {
-	return cdx.Component{
-		Type:   cdx.ComponentTypeCryptographicAsset,
-		BOMRef: uuid.New().String(),
-		CryptoProperties: &cdx.CryptoProperties{
-			AssetType:           cdx.CryptoAssetTypeAlgorithm,
-			AlgorithmProperties: &cdx.CryptoAlgorithmProperties{},
-		},
-		Evidence: &cdx.Evidence{
-			Occurrences: &[]cdx.EvidenceOccurrence{
-				{
-					Location: path,
-				}},
-		},
-	}
-}
-
-// Generate a generic CycloneDX component for a signature algorithm
-func getGenericSignatureAlgorithmComponent(path string) cdx.Component {
-	comp := getGenericPublicKeyAlgorithmComponent(path)
-	comp.CryptoProperties.AlgorithmProperties.Primitive = cdx.CryptoPrimitiveSignature
-	comp.CryptoProperties.AlgorithmProperties.CryptoFunctions = &[]cdx.CryptoFunction{cdx.CryptoFunctionSign}
-	return comp
-}
-
-// Generate a generic CycloneDX component for a hash algorithm
-func getGenericHashAlgorithmComponent(path string) cdx.Component {
-	return cdx.Component{
-		Type:   cdx.ComponentTypeCryptographicAsset,
-		BOMRef: uuid.New().String(),
-		CryptoProperties: &cdx.CryptoProperties{
-			AssetType: cdx.CryptoAssetTypeAlgorithm,
-			AlgorithmProperties: &cdx.CryptoAlgorithmProperties{
-				Primitive:       cdx.CryptoPrimitiveHash,
-				CryptoFunctions: &[]cdx.CryptoFunction{cdx.CryptoFunctionDigest},
-			},
-		},
-		Evidence: &cdx.Evidence{
-			Occurrences: &[]cdx.EvidenceOccurrence{
-				{
-					Location: path,
-				}},
-		},
-	}
+// An unrecognized key algorithm can be identified by OID even when its function is unknown.
+func publicKeyAlgorithmFromOID(oid string) cryptography.Algorithm {
+	return cryptography.Algorithm{Name: oid, OID: oid}
 }

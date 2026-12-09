@@ -16,12 +16,6 @@
 
 package confidenceLevel
 
-import (
-	"fmt"
-
-	cdx "github.com/CycloneDX/cyclonedx-go"
-)
-
 // ConfidenceLevel A confidence level represents a level of confidence
 // Example:
 // A ConfidenceLevel could be used to represent the confidence that an algorithm is executable in a certain environment.
@@ -45,12 +39,4 @@ func New(value float64) ConfidenceLevel {
 // GetValue Get the value of the ConfidenceLevel
 func (confidenceLevel ConfidenceLevel) GetValue() float64 {
 	return confidenceLevel.value
-}
-
-// GetProperty Generate a CycloneDX component property from this confidence
-func (confidenceLevel ConfidenceLevel) GetProperty() cdx.Property {
-	return cdx.Property{
-		Name:  "confidenceLevel",
-		Value: fmt.Sprint(confidenceLevel.value),
-	}
 }

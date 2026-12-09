@@ -24,12 +24,13 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/viper"
 
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx/mapper"
 	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
 	"github.com/cbomkit/cbomkit-theia/scanner/pem"
 	"github.com/cbomkit/cbomkit-theia/scanner/plugins"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
-	"github.com/google/uuid"
 	gitleaksConfig "github.com/zricethezav/gitleaks/v8/config"
 	"github.com/zricethezav/gitleaks/v8/detect"
 	"github.com/zricethezav/gitleaks/v8/report"
@@ -73,19 +74,20 @@ type findingWithMetadata struct {
 }
 
 func (plugin *Plugin) UpdateBOM16(fs filesystem.Filesystem, bom *cdx.BOM) error {
-	return plugin.updateBOM(fs, bom)
+	return plugin.updateBOM(fs, bom, cyclonedx.BOMVersion16)
 }
 
 func (plugin *Plugin) UpdateBOM17(fs filesystem.Filesystem, bom *cdx.BOM) error {
-	return plugin.updateBOM(fs, bom)
+	return plugin.updateBOM(fs, bom, cyclonedx.BOMVersion17)
 }
 
-func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
+func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version cyclonedx.BOMVersion) error {
 	detector, err := newSecretsDetector()
 	if err != nil {
 		return err
 	}
-	// Detect findings
+	// Map findings into the selected BOM version as the detector reports them.
+	output := mapper.New(version)
 	components := make([]cdx.Component, 0)
 	if err := fs.WalkDir(func(path string) error {
 		// Skip large files
@@ -145,7 +147,7 @@ func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM) error {
 			}
 
 			// Create CDX Components
-			currentComponents, err := findingMeta.getComponents()
+			currentComponents, err := findingMeta.getComponents(output)
 			if err != nil {
 				log.WithError(err).Warn("Could not add secret finding to BOM component")
 				continue
@@ -314,17 +316,17 @@ func removePathAllowlists(cfg *gitleaksConfig.Config) error {
 	return nil
 }
 
-func (finding findingWithMetadata) getComponents() ([]cdx.Component, error) {
+func (finding findingWithMetadata) getComponents(output mapper.Mapper) ([]cdx.Component, error) {
 	switch finding.RuleID {
 	case "private-key":
-		return finding.getPrivateKeyComponent()
+		return finding.getPrivateKeyComponent(output)
 	case "pem-public-key":
-		return finding.getPEMPublicKeyComponent()
+		return finding.getPEMPublicKeyComponent(output)
 	}
-	return []cdx.Component{finding.getGenericSecretComponent()}, nil
+	return []cdx.Component{finding.getGenericSecretComponent(output)}, nil
 }
 
-func (finding findingWithMetadata) getPrivateKeyComponent() ([]cdx.Component, error) {
+func (finding findingWithMetadata) getPrivateKeyComponent(output mapper.Mapper) ([]cdx.Component, error) {
 	// Filter for private keys only
 	privateKeyFilter := pem.Filter{
 		FilterType: pem.TypeAllowlist,
@@ -340,51 +342,30 @@ func (finding findingWithMetadata) getPrivateKeyComponent() ([]cdx.Component, er
 	// Parse PEM blocks
 	blocks := pem.ParsePEMToBlocksWithTypeFilter(finding.raw, privateKeyFilter)
 	if len(blocks) == 0 {
-		return []cdx.Component{finding.getGenericSecretComponent()}, nil
+		return []cdx.Component{finding.getGenericSecretComponent(output)}, nil
 	}
 
 	log.Infof("Found %d private key(s) in %s", len(blocks), finding.File)
 
 	components := make([]cdx.Component, 0)
 	for block := range blocks {
-		currentComponents, err := pem.GenerateCdxComponents(block)
+		keyFinding, err := pem.DescribeKey(block)
 		if err != nil {
 			// The PEM block is a recognized private-key type (e.g. encrypted, or otherwise
 			// undecodable), but its contents could not be parsed into key material. Still
 			// record it as a generic secret rather than dropping a confirmed finding.
 			log.WithError(err).WithField("path", finding.File).Warn("Found private key PEM block but could not parse its key material; recording as generic secret")
-			components = append(components, finding.getGenericSecretComponent())
+			components = append(components, finding.getGenericSecretComponent(output))
 			continue
 		}
 
-		finding.annotateComponents(currentComponents)
+		currentComponents := output.Keys(keyFinding, finding.File, finding.StartLine, finding.Description)
 		components = append(components, currentComponents...)
 	}
 	return components, nil
 }
 
-// annotateComponents appends finding's description onto each component's existing description
-// (joined by ";", or set outright if the component has none) and attaches an Evidence occurrence
-// pointing at finding's location.
-func (finding findingWithMetadata) annotateComponents(components []cdx.Component) {
-	for i := range components {
-		if description := components[i].Description; description != "" {
-			components[i].Description = strings.Join([]string{description, finding.Description}, ";")
-		} else {
-			components[i].Description = finding.Description
-		}
-		components[i].Evidence = &cdx.Evidence{
-			Occurrences: &[]cdx.EvidenceOccurrence{
-				{
-					Location: finding.File,
-					Line:     &finding.StartLine,
-				},
-			},
-		}
-	}
-}
-
-func (finding findingWithMetadata) getPEMPublicKeyComponent() ([]cdx.Component, error) {
+func (finding findingWithMetadata) getPEMPublicKeyComponent(output mapper.Mapper) ([]cdx.Component, error) {
 	publicKeyFilter := pem.Filter{
 		FilterType: pem.TypeAllowlist,
 		List: []pem.BlockType{
@@ -395,50 +376,31 @@ func (finding findingWithMetadata) getPEMPublicKeyComponent() ([]cdx.Component, 
 
 	blocks := pem.ParsePEMToBlocksWithTypeFilter(finding.raw, publicKeyFilter)
 	if len(blocks) == 0 {
-		return []cdx.Component{finding.getGenericSecretComponent()}, nil
+		return []cdx.Component{finding.getGenericSecretComponent(output)}, nil
 	}
 
 	log.Infof("Found %d public key(s) in %s", len(blocks), finding.File)
 
 	components := make([]cdx.Component, 0)
 	for block := range blocks {
-		currentComponents, err := pem.GenerateCdxComponents(block)
+		keyFinding, err := pem.DescribeKey(block)
 		if err != nil {
 			// A recognized public-key block whose contents could not be parsed is still a
 			// confirmed finding; record it as a generic secret rather than dropping it.
 			log.WithError(err).WithField("path", finding.File).Warn("Found public key PEM block but could not parse its key material; recording as generic secret")
-			components = append(components, finding.getGenericSecretComponent())
+			components = append(components, finding.getGenericSecretComponent(output))
 			continue
 		}
 
-		finding.annotateComponents(currentComponents)
+		currentComponents := output.Keys(keyFinding, finding.File, finding.StartLine, finding.Description)
 		components = append(components, currentComponents...)
 	}
 	return components, nil
 }
 
-func (finding findingWithMetadata) getGenericSecretComponent() cdx.Component {
-	// Give separate matches distinct references even when they share a rule and source line.
-	return cdx.Component{
-		Name:        finding.RuleID,
-		Description: finding.Description,
-		Type:        cdx.ComponentTypeCryptographicAsset,
-		BOMRef:      uuid.NewString(),
-		CryptoProperties: &cdx.CryptoProperties{
-			AssetType: cdx.CryptoAssetTypeRelatedCryptoMaterial,
-			RelatedCryptoMaterialProperties: &cdx.RelatedCryptoMaterialProperties{
-				Type: getRelatedCryptoAssetTypeFromRuleID(finding.RuleID),
-			},
-		},
-		Evidence: &cdx.Evidence{
-			Occurrences: &[]cdx.EvidenceOccurrence{
-				{
-					Location: finding.File,
-					Line:     &finding.StartLine,
-				},
-			},
-		},
-	}
+func (finding findingWithMetadata) getGenericSecretComponent(output mapper.Mapper) cdx.Component {
+	kind := getRelatedCryptoAssetTypeFromRuleID(finding.RuleID)
+	return output.Secret(finding.RuleID, finding.Description, kind, finding.File, finding.StartLine)
 }
 
 func isPublicKeyRuleID(id string) bool {

@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -34,9 +35,11 @@ import (
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
 	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
+	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx/mapper"
 	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
+	"github.com/cbomkit/cbomkit-theia/scanner/cryptography"
 	scannererrors "github.com/cbomkit/cbomkit-theia/scanner/errors"
-	x509lib "github.com/cbomkit/cbomkit-theia/scanner/x509"
+	x509scanner "github.com/cbomkit/cbomkit-theia/scanner/x509"
 	log "github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/smallstep/pkcs7"
@@ -72,7 +75,7 @@ func TestIssue140_CombinedPEMFile(t *testing.T) {
 	t.Run("parsePEMCertificatesFromPath finds cert in combined file", func(t *testing.T) {
 		certs := parsePEMCertificatesFromPath(combinedPEM, "test.combined")
 		assert.Len(t, certs, 1)
-		assert.Equal(t, "GlobalSign", certs[0].Subject.CommonName)
+		assert.Equal(t, "GlobalSign", certs[0].Subject)
 	})
 
 	t.Run("parsePEMCertificatesFromPath returns nil for non-PEM file", func(t *testing.T) {
@@ -109,7 +112,7 @@ func TestIssue56(t *testing.T) {
 		}
 		assert.Len(t, EcdsaSha256Certs, 1)
 		EcdsaSha256Cert := EcdsaSha256Certs[0]
-		assert.Equal(t, EcdsaSha256Cert.SignatureAlgorithm, x509.ECDSAWithSHA256)
+		assert.Equal(t, x509.ECDSAWithSHA256.String(), EcdsaSha256Cert.Signature.Name)
 
 		EcdsaSha384RawCert := []byte("-----BEGIN CERTIFICATE-----\n" +
 			"MIICHjCCAaSgAwIBAgIRYFlJ4CYuu1X5CneKcflK2GwwCgYIKoZIzj0EAwMwUDEk\n" +
@@ -131,22 +134,16 @@ func TestIssue56(t *testing.T) {
 		}
 		assert.Len(t, EcdsaSha384Certs, 1)
 		EcdsaSha384Cert := EcdsaSha384Certs[0]
-		assert.Equal(t, EcdsaSha384Cert.SignatureAlgorithm, x509.ECDSAWithSHA384)
+		assert.Equal(t, x509.ECDSAWithSHA384.String(), EcdsaSha384Cert.Signature.Name)
 
 		bom := cdx.NewBOM()
-		components, dependencyMap, err := x509lib.GenerateCdxComponents(EcdsaSha256Cert)
-		if err != nil {
-			t.Fail()
-		}
-		cyclonedx.AddComponents(bom, *components)
-		cyclonedx.AddDependencies(bom, *dependencyMap)
+		components, dependencyMap := mapper.New(cyclonedx.BOMVersion16).Certificate(EcdsaSha256Cert)
+		cyclonedx.AddComponents(bom, components)
+		cyclonedx.AddDependencies(bom, dependencyMap)
 
-		components, dependencyMap, err = x509lib.GenerateCdxComponents(EcdsaSha384Cert)
-		if err != nil {
-			t.Fail()
-		}
-		cyclonedx.AddComponents(bom, *components)
-		cyclonedx.AddDependencies(bom, *dependencyMap)
+		components, dependencyMap = mapper.New(cyclonedx.BOMVersion16).Certificate(EcdsaSha384Cert)
+		cyclonedx.AddComponents(bom, components)
+		cyclonedx.AddDependencies(bom, dependencyMap)
 
 		collectedSignatureAlgorithms := make(map[string]bool)
 		for _, component := range *bom.Components {
@@ -198,14 +195,17 @@ func TestIssue227_MLDSACertificates(t *testing.T) {
 				return
 			}
 
-			// The certificate should not be dropped because crypto/x509 does not know the algorithm
-			components, dependencyMap, err := x509lib.GenerateCdxComponents(certs[0])
-			if err != nil {
-				t.Fatal(err)
-			}
+			// Keep the encoded subject key even when the standard library does not recognize its algorithm.
+			block, _ := pem.Decode(raw)
+			require.NotNil(t, block)
+			parsed, err := x509.ParseCertificate(block.Bytes)
+			require.NoError(t, err)
+			assert.Equal(t, parsed.RawSubjectPublicKeyInfo, certs[0].PublicKey.PublicDER)
+
+			components, dependencyMap := mapper.New(cyclonedx.BOMVersion16).Certificate(certs[0])
 			bom := cdx.NewBOM()
-			cyclonedx.AddComponents(bom, *components)
-			cyclonedx.AddDependencies(bom, *dependencyMap)
+			cyclonedx.AddComponents(bom, components)
+			cyclonedx.AddDependencies(bom, dependencyMap)
 
 			foundCertificate := false
 			for _, component := range *bom.Components {
@@ -232,7 +232,7 @@ func TestIssue227_MLDSACertificates(t *testing.T) {
 					assert.Equal(t, test.keySize, *publicKey.CryptoProperties.RelatedCryptoMaterialProperties.Size)
 					// The value is the DER encoded SubjectPublicKeyInfo, so the format should not be PEM
 					assert.Equal(t, "DER", publicKey.CryptoProperties.RelatedCryptoMaterialProperties.Format)
-					assert.Equal(t, base64.StdEncoding.EncodeToString(certs[0].RawSubjectPublicKeyInfo), publicKey.CryptoProperties.RelatedCryptoMaterialProperties.Value)
+					assert.Equal(t, base64.StdEncoding.EncodeToString(certs[0].PublicKey.PublicDER), publicKey.CryptoProperties.RelatedCryptoMaterialProperties.Value)
 
 					publicKeyAlgorithm := cyclonedx.GetByBomRef(publicKey.CryptoProperties.RelatedCryptoMaterialProperties.AlgorithmRef, bom.Components)
 					if assert.NotNil(t, publicKeyAlgorithm) {
@@ -336,6 +336,103 @@ func TestBOM17UsesRegisteredCurve(t *testing.T) {
 	require.NotContains(t, output.String(), `"curve":`)
 }
 
+func TestCertificateRSAPSSSignatureParts(t *testing.T) {
+	// Reuse the same issuer key so the signature parameters are the only difference.
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	certificate := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "Test RSA-PSS"},
+		NotBefore:    time.Unix(0, 0),
+		NotAfter:     time.Unix(86400, 0),
+	}
+
+	for _, test := range []struct {
+		scheme x509.SignatureAlgorithm
+		digest string
+	}{
+		{x509.SHA256WithRSAPSS, "SHA256"},
+		{x509.SHA384WithRSAPSS, "SHA384"},
+		{x509.SHA512WithRSAPSS, "SHA512"},
+	} {
+		t.Run(test.scheme.String(), func(t *testing.T) {
+			// Decode each variant through the same path used for scanned certificates.
+			certificate.SignatureAlgorithm = test.scheme
+			der, err := x509.CreateCertificate(rand.Reader, &certificate, &certificate, &key.PublicKey, key)
+			require.NoError(t, err)
+			certs, err := parseX509CertFromPath(der, "rsa-pss.der")
+			require.NoError(t, err)
+			require.Len(t, certs, 1)
+
+			// All three variants use the same OID and retain their distinct digest.
+			signature := certs[0].Signature
+			require.Equal(t, test.scheme.String(), signature.Name)
+			require.Equal(t, "1.2.840.113549.1.1.10", signature.OID)
+			require.Equal(t, cryptography.PSS, signature.Padding)
+			require.Len(t, signature.Parts, 2)
+			assert.Equal(t, "RSA", signature.Parts[0].Name)
+			assert.Equal(t, test.digest, signature.Parts[1].Name)
+		})
+	}
+}
+
+func TestCertificateMLKEMSubjectPublicKey(t *testing.T) {
+	// Reuse the synthetic ML-KEM SPKI from the standalone key tests.
+	raw, err := os.ReadFile("../../../testdata/pqc_key/dir/mlkem768_public.pem")
+	require.NoError(t, err)
+	block, _ := pem.Decode(raw)
+	require.NotNil(t, block)
+	var keyInfo testPublicKeyInfo
+	_, err = asn1.Unmarshal(block.Bytes, &keyInfo)
+	require.NoError(t, err)
+	certificate := readCertificateDER(t, "../../../testdata/certificate/dir/cert.pem")
+
+	for _, tc := range []struct {
+		name   string
+		change func(*testPublicKeyInfo)
+		reason string
+	}{
+		{name: "valid"},
+		{name: "parameters present", change: func(info *testPublicKeyInfo) {
+			info.Algorithm.Parameters = asn1.NullRawValue
+		}, reason: "ML-KEM-768 algorithm identifier has parameters, expected none"},
+		{name: "key too short", change: func(info *testPublicKeyInfo) {
+			info.PublicKey.Bytes = info.PublicKey.Bytes[:len(info.PublicKey.Bytes)-1]
+			info.PublicKey.BitLength -= 8
+		}, reason: "ML-KEM-768 public key is 1183 bytes, expected 1184"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Replace the subject key while keeping the issuer's signing algorithm.
+			der := changeCertificate(t, certificate, func(_ *pkix.AlgorithmIdentifier, info *testPublicKeyInfo) {
+				*info = keyInfo
+				if tc.change != nil {
+					tc.change(info)
+				}
+			})
+			findings, rejected, err := x509scanner.ParseCertificates(der, "mlkem.der")
+			require.NoError(t, err)
+
+			// A recognized KEM follows the same validation and reporting path as other keys.
+			if tc.reason != "" {
+				require.Empty(t, findings)
+				require.Len(t, rejected, 1)
+				require.ErrorIs(t, rejected[0], scannererrors.ErrX509UnknownAlgorithm)
+				require.ErrorContains(t, rejected[0], tc.reason)
+				return
+			}
+			require.Empty(t, rejected)
+			require.Len(t, findings, 1)
+			finding := findings[0]
+			require.Equal(t, "ML-KEM-768", finding.KeyAlgorithm.Name)
+			require.Equal(t, cryptography.KeyEncapsulation, finding.KeyAlgorithm.Primitive)
+			require.Equal(t, finding.KeyAlgorithm, finding.PublicKey.Algorithm)
+			require.NotNil(t, finding.PublicKey.SizeBits)
+			require.Equal(t, 1184*8, *finding.PublicKey.SizeBits)
+			require.Equal(t, block.Bytes, finding.PublicKey.PublicDER)
+		})
+	}
+}
+
 func TestMalformedEd25519SignatureParameters(t *testing.T) {
 	// Use an Ed25519 signature identifier with the forbidden NULL parameters.
 	der := readCertificateDER(t, "../../../testdata/slhdsa_certificate/dir/slhdsa_sha2_128s.pem")
@@ -345,15 +442,12 @@ func TestMalformedEd25519SignatureParameters(t *testing.T) {
 	})
 
 	// Go reports the signature as unknown, but the scanner should reject this recognized OID.
-	certs, err := parseX509CertFromPath(der, "ed25519.der")
+	certs, rejected, err := x509scanner.ParseCertificates(der, "ed25519.der")
 	require.NoError(t, err)
-	require.Len(t, certs, 1)
-	assert.Equal(t, x509.UnknownSignatureAlgorithm, certs[0].SignatureAlgorithm)
-
-	components, _, err := x509lib.GenerateCdxComponents(certs[0])
-	assert.Nil(t, components)
-	assert.ErrorIs(t, err, scannererrors.ErrX509UnknownAlgorithm)
-	assert.ErrorContains(t, err, "Ed25519 algorithm identifier has parameters, expected none")
+	assert.Empty(t, certs)
+	require.Len(t, rejected, 1)
+	assert.ErrorIs(t, rejected[0], scannererrors.ErrX509UnknownAlgorithm)
+	assert.ErrorContains(t, rejected[0], "Ed25519 algorithm identifier has parameters, expected none")
 }
 
 func TestCertificateParseFailureWarnsAndContinues(t *testing.T) {
@@ -482,6 +576,10 @@ func TestIssue256_PKCS7BundleKeepsReadableCertificates(t *testing.T) {
 	mixed := makeBundle(first, rejected, last)
 	valid := makeBundle(first, last)
 	brokenEntry := makeBundle(first, []byte{0x30, 0x01})
+	badAlgorithm := changeCertificate(t, first, func(signatureAlgorithm *pkix.AlgorithmIdentifier, _ *testPublicKeyInfo) {
+		signatureAlgorithm.Parameters = asn1.NullRawValue
+	})
+	mixedAlgorithms := makeBundle(first, badAlgorithm, last)
 
 	// Capture diagnostics from the certificate plugin and restore process settings after the test.
 	t.Setenv("GODEBUG", os.Getenv("GODEBUG"))
@@ -501,6 +599,7 @@ func TestIssue256_PKCS7BundleKeepsReadableCertificates(t *testing.T) {
 		{"mixed-pem", pem.EncodeToMemory(&pem.Block{Type: "PKCS7", Bytes: mixed}), 2, "Skipping PKCS#7 certificate"},
 		{"valid-der", valid, 2, ""},
 		{"valid-pem", pem.EncodeToMemory(&pem.Block{Type: "PKCS7", Bytes: valid}), 2, ""},
+		{"malformed-algorithm", mixedAlgorithms, 2, "Skipping certificate"},
 		{"truncated-container", valid[:len(valid)-1], 0, "Skipping certificate file"},
 		{"truncated-entry", brokenEntry, 0, "Skipping certificate file"},
 	} {
@@ -541,8 +640,11 @@ func TestIssue256_PKCS7BundleKeepsReadableCertificates(t *testing.T) {
 			assert.Equal(t, path, warnings[0].Data["path"])
 			reportedErr, ok := warnings[0].Data[log.ErrorKey].(error)
 			require.True(t, ok)
-			if testCase.wantCertificates > 0 {
+			switch testCase.wantWarning {
+			case "Skipping PKCS#7 certificate":
 				assert.EqualError(t, reportedErr, parseErr.Error())
+			case "Skipping certificate":
+				assert.ErrorIs(t, reportedErr, scannererrors.ErrX509UnknownAlgorithm)
 			}
 		})
 	}
@@ -585,7 +687,7 @@ func TestIssue227_MalformedMLDSACertificates(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			der := changeCertificate(t, block, test.change)
-			certs, err := parseX509CertFromPath(der, "mldsa44.der")
+			certs, rejected, err := x509scanner.ParseCertificates(der, "mldsa44.der")
 			if err != nil {
 				// From Go 1.27 on crypto/x509 knows ML-DSA and rejects a malformed certificate itself,
 				// so it never reaches the code under test. Skip rather than return, so that the lost
@@ -593,13 +695,10 @@ func TestIssue227_MalformedMLDSACertificates(t *testing.T) {
 				// still run over the SLH-DSA cases below, which share this code.
 				t.Skip("crypto/x509 rejected the certificate itself: " + err.Error())
 			}
-			if !assert.Len(t, certs, 1) {
-				return
-			}
-
-			_, _, err = x509lib.GenerateCdxComponents(certs[0])
-			assert.ErrorIs(t, err, scannererrors.ErrX509UnknownAlgorithm)
-			assert.ErrorContains(t, err, test.reason)
+			assert.Empty(t, certs)
+			require.Len(t, rejected, 1)
+			assert.ErrorIs(t, rejected[0], scannererrors.ErrX509UnknownAlgorithm)
+			assert.ErrorContains(t, rejected[0], test.reason)
 		})
 	}
 }
@@ -629,13 +728,10 @@ func TestSLHDSACertificate(t *testing.T) {
 	}
 
 	// The certificate should not be dropped because crypto/x509 does not know the algorithm
-	components, dependencyMap, err := x509lib.GenerateCdxComponents(certs[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	components, dependencyMap := mapper.New(cyclonedx.BOMVersion16).Certificate(certs[0])
 	bom := cdx.NewBOM()
-	cyclonedx.AddComponents(bom, *components)
-	cyclonedx.AddDependencies(bom, *dependencyMap)
+	cyclonedx.AddComponents(bom, components)
+	cyclonedx.AddDependencies(bom, dependencyMap)
 
 	foundCertificate := false
 	for _, component := range *bom.Components {
@@ -672,7 +768,7 @@ func TestSLHDSACertificate(t *testing.T) {
 			}
 			// The value is the DER encoded SubjectPublicKeyInfo, so the format should not be PEM
 			assert.Equal(t, "DER", keyProperties.Format)
-			assert.Equal(t, base64.StdEncoding.EncodeToString(certs[0].RawSubjectPublicKeyInfo), keyProperties.Value)
+			assert.Equal(t, base64.StdEncoding.EncodeToString(certs[0].PublicKey.PublicDER), keyProperties.Value)
 
 			publicKeyAlgorithm := cyclonedx.GetByBomRef(keyProperties.AlgorithmRef, bom.Components)
 			if assert.NotNil(t, publicKeyAlgorithm) {
@@ -723,20 +819,17 @@ func TestMalformedSLHDSACertificates(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			der := changeCertificate(t, block, test.change)
-			certs, err := parseX509CertFromPath(der, "slhdsa_sha2_128s.der")
+			certs, rejected, err := x509scanner.ParseCertificates(der, "slhdsa_sha2_128s.der")
 			if err != nil {
 				// A future crypto/x509 may know SLH-DSA and reject a malformed certificate itself,
 				// as it already does for ML-DSA from Go 1.27 on. Skip rather than return, so that the
 				// lost coverage shows up in the test output instead of looking like a pass.
 				t.Skip("crypto/x509 rejected the certificate itself: " + err.Error())
 			}
-			if !assert.Len(t, certs, 1) {
-				return
-			}
-
-			_, _, err = x509lib.GenerateCdxComponents(certs[0])
-			assert.ErrorIs(t, err, scannererrors.ErrX509UnknownAlgorithm)
-			assert.ErrorContains(t, err, test.reason)
+			assert.Empty(t, certs)
+			require.Len(t, rejected, 1)
+			assert.ErrorIs(t, rejected[0], scannererrors.ErrX509UnknownAlgorithm)
+			assert.ErrorContains(t, rejected[0], test.reason)
 		})
 	}
 }
@@ -768,15 +861,13 @@ func TestMalformedSLHDSASignatureLength(t *testing.T) {
 			}
 			der, err := asn1.Marshal(changed)
 			require.NoError(t, err)
-			certs, err := parseX509CertFromPath(der, "slhdsa_sha2_128s.der")
-			require.NoError(t, err)
-			require.Len(t, certs, 1)
-
 			// A wrong-sized signature should skip the certificate and report the exact length mismatch.
-			components, _, err := x509lib.GenerateCdxComponents(certs[0])
-			require.ErrorIs(t, err, scannererrors.ErrX509UnknownAlgorithm)
-			assert.ErrorContains(t, err, fmt.Sprintf("SLH-DSA-SHA2-128s signature is %d bits, expected %d bits", test.bitLength, expectedBits))
-			assert.Nil(t, components)
+			certs, rejected, err := x509scanner.ParseCertificates(der, "slhdsa_sha2_128s.der")
+			require.NoError(t, err)
+			assert.Empty(t, certs)
+			require.Len(t, rejected, 1)
+			require.ErrorIs(t, rejected[0], scannererrors.ErrX509UnknownAlgorithm)
+			assert.ErrorContains(t, rejected[0], fmt.Sprintf("SLH-DSA-SHA2-128s signature is %d bits, expected %d bits", test.bitLength, expectedBits))
 		})
 	}
 }
@@ -811,13 +902,10 @@ func TestUnrecognizedAlgorithmCertificates(t *testing.T) {
 				return
 			}
 
-			components, dependencyMap, err := x509lib.GenerateCdxComponents(certs[0])
-			if err != nil {
-				t.Fatal(err)
-			}
+			components, dependencyMap := mapper.New(cyclonedx.BOMVersion16).Certificate(certs[0])
 			bom := cdx.NewBOM()
-			cyclonedx.AddComponents(bom, *components)
-			cyclonedx.AddDependencies(bom, *dependencyMap)
+			cyclonedx.AddComponents(bom, components)
+			cyclonedx.AddDependencies(bom, dependencyMap)
 
 			foundCertificate := false
 			for _, component := range *bom.Components {
@@ -842,7 +930,7 @@ func TestUnrecognizedAlgorithmCertificates(t *testing.T) {
 					assert.Equal(t, test.want, publicKey.Name)
 					assert.Equal(t, test.want, publicKey.CryptoProperties.OID)
 					assert.Equal(t, "DER", keyProperties.Format)
-					assert.Equal(t, base64.StdEncoding.EncodeToString(certs[0].RawSubjectPublicKeyInfo), keyProperties.Value)
+					assert.Equal(t, base64.StdEncoding.EncodeToString(certs[0].PublicKey.PublicDER), keyProperties.Value)
 					// We do not know the key size of an algorithm we do not know
 					assert.Nil(t, keyProperties.Size)
 

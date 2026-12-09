@@ -21,17 +21,17 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
-	"encoding/base64"
 	"encoding/pem"
 	"os"
 	"path/filepath"
 	"testing"
 
-	cdx "github.com/CycloneDX/cyclonedx-go"
+	"github.com/cbomkit/cbomkit-theia/scanner/cryptography"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func TestGenerateCdxComponentsLegacyEncryptedRSAKey(t *testing.T) {
+func TestDescribeKeyLegacyEncryptedRSAKey(t *testing.T) {
 	raw := []byte("-----BEGIN RSA PRIVATE KEY-----\n" +
 		"Proc-Type: 4,ENCRYPTED\n" +
 		"DEK-Info: DES-EDE3-CBC,BA26229A1653B7FF\n\n" +
@@ -43,86 +43,52 @@ func TestGenerateCdxComponentsLegacyEncryptedRSAKey(t *testing.T) {
 		t.Fatal("failed to decode test PEM block")
 	}
 
-	components, err := GenerateCdxComponents(block)
+	finding, err := DescribeKey(block)
 	if err != nil {
 		t.Fatalf("expected no error for a recognized encrypted key, got: %v", err)
 	}
-	assert.Len(t, components, 2)
+	require.NotNil(t, finding.Encryption)
+	assert.Empty(t, finding.Keys)
+	assert.Nil(t, finding.Encryption.KDF)
 
-	props := components[0].CryptoProperties.RelatedCryptoMaterialProperties
-	assert.Equal(t, cdx.RelatedCryptoMaterialTypePrivateKey, props.Type)
-	assert.NotNil(t, props.SecuredBy)
-	assert.Equal(t, "Software", props.SecuredBy.Mechanism)
-	assert.Equal(t, cdx.BOMReference(components[1].BOMRef), props.SecuredBy.AlgorithmRef)
-
-	cipher := components[1]
+	cipher := finding.Encryption.Cipher
 	assert.Equal(t, "DES-EDE3-CBC", cipher.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveBlockCipher, cipher.CryptoProperties.AlgorithmProperties.Primitive)
-	assert.Equal(t, cdx.CryptoAlgorithmModeCBC, cipher.CryptoProperties.AlgorithmProperties.Mode)
+	assert.Equal(t, cryptography.BlockCipher, cipher.Primitive)
+	assert.Equal(t, cryptography.CBC, cipher.Mode)
 }
 
-func TestGenerateCdxComponentsPKCS8EncryptedKey(t *testing.T) {
+func TestDescribeKeyPKCS8EncryptedKey(t *testing.T) {
 	// EncryptedPrivateKeyInfo using PBES2 with PBKDF2 and aes-256-CBC-PAD, generated via
 	// `openssl genpkey -algorithm RSA | openssl pkcs8 -topk8 -v2 aes-256-cbc`.
-	raw := []byte("-----BEGIN ENCRYPTED PRIVATE KEY-----\n" +
-		"MIIFNTBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQpSWo8bNANk2fHXl2\n" +
-		"PVxCsAICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEGJ+KfImD/Z6emMe\n" +
-		"gVedeoUEggTQkG2fi3wPe9kHM1EyWlnu/sTu6fh/h3fYHQXTD7NFG3QZaQDsyfbO\n" +
-		"PEl0G6zxMLb1LcEcPNHy6dO9CbzaBtlsQKUCtj8CiCzjjRB8mUEjq4zwT4+yfEP1\n" +
-		"Djd0P7Eb4LF7sOINwA9KTQEL4lBYKddjSB9XD2mfHWNqNxQK4aF7cfRj81NDhi9G\n" +
-		"NIhdrGbMXCWAUn3bd0ARwf05/yiOIWtmr6VjnC2KOjngbx4eXRHBkxtI9YnY31/I\n" +
-		"M4nJWxpbjVI2fNpSf1xJLYszvIKakttWlUyTGvEsFCq4NUvLdPSGx4ITtotD2GHj\n" +
-		"AQctLYP/3I6SM1P+mKsEaSEgVpJ0gkLPzwDZS23YRgp6DQxqW0rNk+seqzmDF5o+\n" +
-		"Do2Eu2HhpRHB3lXOZ8KZzC3X6UJzMtYeEq74iRFSs3hwxXHpEJJpKOL9o5l+0eQ7\n" +
-		"RnjI05x74RKTo4+8xo4b+9VttSfh7+zbPCLxJ6oiom/mJiATIr4RB2Uu2KmziOGs\n" +
-		"WwtvDe8So4SDaH/n/ryGzZ3XTFlwjCM7qGWIbK5RkasMGd/NsJ7zaj7fB9BO2E92\n" +
-		"pkjsVnjVIYk1RwOWTb2bcxt5j6qRtNwhnSFQlP7OdrsY2gpT0fhaPkX3c+ben9pN\n" +
-		"29VU+62e02gXuVnQHgfm7RefGWRVPin57dpYfI9xTfQmyJeyTtngDLqLtYcOEe3p\n" +
-		"8Eplict39vt59465CxhdeTZhq4/jyPNIXdw1hM4gNHT36j3orbdjK8zWeAEEgaGd\n" +
-		"RRCJOdrCgQPbK7/VHkc0JGxaLbFDqSp0bH6Iz5Zcyf1agGcWqjFcESr/RiePM7Cg\n" +
-		"kPQGr64PCJ2BTEZH58WOIgXID0sKZp+qkjC9UDpkxbeFIMxRGZJflAiqopD7mO3S\n" +
-		"xu/VXvxkhkUp+skBLI8B5rlI2PUvj68BQW2zJ8o/iKT9L0lf18teszhyo0V00stY\n" +
-		"nA/6h9UVEKY5NA9DvksiZP4dUbDlsXcNefi6PK8SRtI7oX0LZFgft5DlAN5MAW/q\n" +
-		"6psPYB++imvuV7f65wmr8uWFBWqgii/7oPUPhmrf+tW7jTAzafyZLBUMCeGyp25O\n" +
-		"p12y1V3Ec/wlSZ/+T0bsEwR6tycI55GzLx9DEMdtVjwK2YsxV9cIqbiBmdTJ5AH2\n" +
-		"zZqyTnIlyIyun1fntRvn/+O87DGytMGZWEv+1XbGdne8c2xZJK5ltqQKLph2qsoM\n" +
-		"8EbJhReVxZ9jkCRkNCdspCvY1bELVHU/VFhPSSJTbO4C0hYNvzPxQQYsh9tXZioF\n" +
-		"TXvlPMVsbHRJdOAgseUNI2x5/ZRou4DWcklorWR7bXUJC4IUS9zlRnkyfSy0kLMi\n" +
-		"ku4OBOAxCvwXzx9E/qL3LPz5mODisv5SNSSTWcYGCDiRH3sZ8e6nEsHB0deBndx8\n" +
-		"uEQ7Xk/a3jNFeNq9PIH1zf9xx+YEd0UesuhXWaNR2oDbaI7vU97uINmW1UsOOh3p\n" +
-		"ldR3U1KkccxFjgETr0Yh4EzxP1ulcuLE2n444Wlg55POOocILofgZdOlpPC1WLpI\n" +
-		"HflB1TXRe8oRTYqmBUWe3/1A7ovx76aVKZo1sqkHAkC2lp4MaV+V+UaHVeVUDqW3\n" +
-		"pqcP4PIRXJ/RQowYxrggwnIlPvsbB+xi1rMA7x4MxH+7XMiprxJvxiw=\n" +
-		"-----END ENCRYPTED PRIVATE KEY-----")
+	raw, err := os.ReadFile("../../testdata/encrypted_key/dir/pbes2.pem")
+	require.NoError(t, err)
 
 	block, _ := pem.Decode(raw)
 	if block == nil {
 		t.Fatal("failed to decode test PEM block")
 	}
 
-	components, err := GenerateCdxComponents(block)
+	finding, err := DescribeKey(block)
 	if err != nil {
 		t.Fatalf("expected no error for a recognized encrypted key, got: %v", err)
 	}
-	assert.Len(t, components, 3)
+	require.NotNil(t, finding.Encryption)
+	require.NotNil(t, finding.Encryption.KDF)
+	assert.Empty(t, finding.Keys)
 
-	props := components[0].CryptoProperties.RelatedCryptoMaterialProperties
-	assert.Equal(t, cdx.RelatedCryptoMaterialTypePrivateKey, props.Type)
-	assert.NotNil(t, props.SecuredBy)
-	assert.Equal(t, "Software", props.SecuredBy.Mechanism)
-	assert.Equal(t, cdx.BOMReference(components[1].BOMRef), props.SecuredBy.AlgorithmRef)
-
-	cipher := components[1]
+	cipher := finding.Encryption.Cipher
 	assert.Equal(t, "AES-256-CBC", cipher.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveBlockCipher, cipher.CryptoProperties.AlgorithmProperties.Primitive)
-	assert.Equal(t, cdx.CryptoAlgorithmModeCBC, cipher.CryptoProperties.AlgorithmProperties.Mode)
+	assert.Equal(t, "2.16.840.1.101.3.4.1.42", cipher.OID)
+	assert.Equal(t, cryptography.BlockCipher, cipher.Primitive)
+	assert.Equal(t, cryptography.CBC, cipher.Mode)
 
-	kdf := components[2]
+	kdf := finding.Encryption.KDF
 	assert.Equal(t, "PBKDF2-HMAC-SHA256", kdf.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveKDF, kdf.CryptoProperties.AlgorithmProperties.Primitive)
+	assert.Equal(t, cryptography.PBKDF2OID, kdf.OID)
+	assert.Equal(t, cryptography.KeyDerivation, kdf.Primitive)
 }
 
-func TestGenerateCdxComponentsPKCS8EncryptedKeyOmittedPRFDefaultsToSHA1(t *testing.T) {
+func TestDescribeKeyPKCS8EncryptedKeyOmittedPRFDefaultsToSHA1(t *testing.T) {
 	// PBKDF2-params generated with `openssl pkcs8 -topk8 -v2 aes-256-cbc -v2prf hmacWithSHA1`.
 	// OpenSSL omits the prf field entirely here since HMAC-SHA1 is the RFC 8018 default,
 	// so this exercises the fallback rather than an explicit HMAC-SHA1 AlgorithmIdentifier.
@@ -162,20 +128,18 @@ func TestGenerateCdxComponentsPKCS8EncryptedKeyOmittedPRFDefaultsToSHA1(t *testi
 		t.Fatal("failed to decode test PEM block")
 	}
 
-	components, err := GenerateCdxComponents(block)
+	finding, err := DescribeKey(block)
 	if err != nil {
 		t.Fatalf("expected no error for a recognized encrypted key, got: %v", err)
 	}
-	assert.Len(t, components, 3)
-	props := components[0].CryptoProperties.RelatedCryptoMaterialProperties
-	assert.NotNil(t, props.SecuredBy)
-	assert.Equal(t, "Software", props.SecuredBy.Mechanism)
-	assert.Equal(t, cdx.BOMReference(components[1].BOMRef), props.SecuredBy.AlgorithmRef)
-	assert.Equal(t, "AES-256-CBC", components[1].Name)
-	assert.Equal(t, "PBKDF2-HMAC-SHA1", components[2].Name)
+	require.NotNil(t, finding.Encryption)
+	require.NotNil(t, finding.Encryption.KDF)
+	assert.Empty(t, finding.Keys)
+	assert.Equal(t, "AES-256-CBC", finding.Encryption.Cipher.Name)
+	assert.Equal(t, "PBKDF2-HMAC-SHA1", finding.Encryption.KDF.Name)
 }
 
-func TestGenerateCdxComponentsPKCS8LegacyDirectPBEScheme(t *testing.T) {
+func TestDescribeKeyPKCS8LegacyDirectPBEScheme(t *testing.T) {
 	// A direct (non-PBES2) legacy PKCS12 PBE scheme, generated with
 	// `openssl pkcs8 -topk8 -v1 PBE-SHA1-3DES`. The mechanism should resolve straight from
 	// the outer AlgorithmIdentifier without attempting to unwrap PBES2-shaped parameters.
@@ -214,34 +178,29 @@ func TestGenerateCdxComponentsPKCS8LegacyDirectPBEScheme(t *testing.T) {
 		t.Fatal("failed to decode test PEM block")
 	}
 
-	components, err := GenerateCdxComponents(block)
+	finding, err := DescribeKey(block)
 	if err != nil {
 		t.Fatalf("expected no error for a recognized encrypted key, got: %v", err)
 	}
-	// The encrypted-key component, plus separate cipher and KDF components: PKCS#12 Appendix B
-	// schemes fuse a KDF and a cipher into one OID, but the identity of each is still known and
-	// should be reported as two distinct algorithm components, not one fused/mistyped one.
-	assert.Len(t, components, 3)
-	props := components[0].CryptoProperties.RelatedCryptoMaterialProperties
-	assert.NotNil(t, props.SecuredBy)
-	assert.Equal(t, "Software", props.SecuredBy.Mechanism)
-	assert.Equal(t, cdx.BOMReference(components[1].BOMRef), props.SecuredBy.AlgorithmRef)
+	// A single PKCS#12 scheme OID identifies both a cipher and a KDF.
+	require.NotNil(t, finding.Encryption)
+	require.NotNil(t, finding.Encryption.KDF)
+	assert.Empty(t, finding.Keys)
 
-	cipher := components[1]
+	cipher := finding.Encryption.Cipher
 	assert.Equal(t, "DES-EDE3-CBC", cipher.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveBlockCipher, cipher.CryptoProperties.AlgorithmProperties.Primitive)
-	assert.Equal(t, cdx.CryptoAlgorithmModeCBC, cipher.CryptoProperties.AlgorithmProperties.Mode)
+	assert.Equal(t, cryptography.BlockCipher, cipher.Primitive)
+	assert.Equal(t, cryptography.CBC, cipher.Mode)
 
-	kdf := components[2]
+	kdf := finding.Encryption.KDF
 	assert.Equal(t, "PKCS#12 KDF-SHA1", kdf.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveKDF, kdf.CryptoProperties.AlgorithmProperties.Primitive)
+	assert.Equal(t, cryptography.KeyDerivation, kdf.Primitive)
 }
 
 // pbeWithSHAAnd128BitRC4 fuses a stream cipher (RC4) into its OID, unlike every other legacy PBE
-// scheme, which fuses a block cipher. Its cipher component must be tagged CryptoPrimitiveStreamCipher,
-// not CryptoPrimitiveBlockCipher. The EncryptedPrivateKeyInfo DER is built directly via asn1.Marshal
+// scheme, which fuses a block cipher. Its cipher must be described as a stream cipher. The EncryptedPrivateKeyInfo DER is built directly via asn1.Marshal
 // (rather than a captured openssl fixture) since only the outer AlgorithmIdentifier OID matters here.
-func TestGenerateCdxComponentsPKCS8LegacyRC4Scheme(t *testing.T) {
+func TestDescribeKeyPKCS8LegacyRC4Scheme(t *testing.T) {
 	type pbeParameter struct {
 		Salt           []byte
 		IterationCount int
@@ -266,23 +225,24 @@ func TestGenerateCdxComponentsPKCS8LegacyRC4Scheme(t *testing.T) {
 		t.Fatalf("failed to marshal EncryptedPrivateKeyInfo: %v", err)
 	}
 
-	components := pkcs8EncryptionComponents(der)
-	assert.Len(t, components, 3)
+	encryption := describePKCS8Encryption(der)
+	require.NotNil(t, encryption)
+	require.NotNil(t, encryption.KDF)
 
-	cipher := components[1]
+	cipher := encryption.Cipher
 	assert.Equal(t, "RC4-128", cipher.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveStreamCipher, cipher.CryptoProperties.AlgorithmProperties.Primitive)
-	assert.Empty(t, cipher.CryptoProperties.AlgorithmProperties.Mode)
+	assert.Equal(t, cryptography.StreamCipher, cipher.Primitive)
+	assert.Empty(t, cipher.Mode)
 
-	kdf := components[2]
+	kdf := encryption.KDF
 	assert.Equal(t, "PKCS#12 KDF-SHA1", kdf.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveKDF, kdf.CryptoProperties.AlgorithmProperties.Primitive)
+	assert.Equal(t, cryptography.KeyDerivation, kdf.Primitive)
 }
 
 // pbeWithSHA1AndRC2-CBC (RFC 8018 §6.1 PBES1) is one of the four PBES1/PKCS#12 gaps previously
 // missing from the OID table, falling back to a raw dotted-OID placeholder name. DER built via
 // asn1.Marshal since legacyPBEComponents never inspects Parameters, only the outer OID.
-func TestGenerateCdxComponentsPKCS8PBES1RC2Scheme(t *testing.T) {
+func TestDescribeKeyPKCS8PBES1RC2Scheme(t *testing.T) {
 	type encryptedPrivateKeyInfo struct {
 		Algorithm pkix.AlgorithmIdentifier
 		Encrypted []byte
@@ -298,22 +258,23 @@ func TestGenerateCdxComponentsPKCS8PBES1RC2Scheme(t *testing.T) {
 		t.Fatalf("failed to marshal EncryptedPrivateKeyInfo: %v", err)
 	}
 
-	components := pkcs8EncryptionComponents(der)
-	assert.Len(t, components, 3)
+	encryption := describePKCS8Encryption(der)
+	require.NotNil(t, encryption)
+	require.NotNil(t, encryption.KDF)
 
-	cipher := components[1]
+	cipher := encryption.Cipher
 	assert.Equal(t, "RC2-CBC", cipher.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveBlockCipher, cipher.CryptoProperties.AlgorithmProperties.Primitive)
-	assert.Equal(t, cdx.CryptoAlgorithmModeCBC, cipher.CryptoProperties.AlgorithmProperties.Mode)
+	assert.Equal(t, cryptography.BlockCipher, cipher.Primitive)
+	assert.Equal(t, cryptography.CBC, cipher.Mode)
 
-	kdf := components[2]
+	kdf := encryption.KDF
 	assert.Equal(t, "PBKDF1-SHA1", kdf.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveKDF, kdf.CryptoProperties.AlgorithmProperties.Primitive)
+	assert.Equal(t, cryptography.KeyDerivation, kdf.Primitive)
 }
 
 // AES-128-OFB is one of the AES-CFB/OFB cipher-scheme OIDs previously missing from the PBES2
 // cipher table. DER built via asn1.Marshal to exercise the full PBES2 KDF/cipher unwrap path.
-func TestGenerateCdxComponentsPKCS8PBES2AESOFBCipher(t *testing.T) {
+func TestDescribeKeyPKCS8PBES2AESOFBCipher(t *testing.T) {
 	type pbes2Params struct {
 		KDF    pkix.AlgorithmIdentifier
 		Cipher pkix.AlgorithmIdentifier
@@ -363,20 +324,21 @@ func TestGenerateCdxComponentsPKCS8PBES2AESOFBCipher(t *testing.T) {
 		t.Fatalf("failed to marshal EncryptedPrivateKeyInfo: %v", err)
 	}
 
-	components := pkcs8EncryptionComponents(der)
-	assert.Len(t, components, 3)
+	encryption := describePKCS8Encryption(der)
+	require.NotNil(t, encryption)
+	require.NotNil(t, encryption.KDF)
 
-	cipher := components[1]
+	cipher := encryption.Cipher
 	assert.Equal(t, "AES-128-OFB", cipher.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveBlockCipher, cipher.CryptoProperties.AlgorithmProperties.Primitive)
-	assert.Equal(t, cdx.CryptoAlgorithmModeOFB, cipher.CryptoProperties.AlgorithmProperties.Mode)
+	assert.Equal(t, cryptography.BlockCipher, cipher.Primitive)
+	assert.Equal(t, cryptography.OFB, cipher.Mode)
 
-	kdf := components[2]
+	kdf := encryption.KDF
 	assert.Equal(t, "PBKDF2-HMAC-SHA256", kdf.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveKDF, kdf.CryptoProperties.AlgorithmProperties.Primitive)
+	assert.Equal(t, cryptography.KeyDerivation, kdf.Primitive)
 }
 
-func TestGenerateCdxComponentsUnencryptedMalformedKeyStillErrors(t *testing.T) {
+func TestDescribeKeyUnencryptedMalformedKeyStillErrors(t *testing.T) {
 	// A block recognized as an RSA private key that fails to parse for reasons other than
 	// encryption (e.g. corrupted key material) must still surface as an error, unchanged.
 	raw := []byte("-----BEGIN RSA PRIVATE KEY-----\n" +
@@ -388,11 +350,11 @@ func TestGenerateCdxComponentsUnencryptedMalformedKeyStillErrors(t *testing.T) {
 		t.Fatal("failed to decode test PEM block")
 	}
 
-	_, err := GenerateCdxComponents(block)
+	_, err := DescribeKey(block)
 	assert.Error(t, err)
 }
 
-func TestGenerateCdxComponentsOpenSSHPassphraseProtectedKey(t *testing.T) {
+func TestDescribeKeyOpenSSHPassphraseProtectedKey(t *testing.T) {
 	// Generated with: ssh-keygen -t ed25519 -N testpassphrase -C "" -f id_ed25519
 	raw := []byte("-----BEGIN OPENSSH PRIVATE KEY-----\n" +
 		"b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABBP9T2L6v\n" +
@@ -408,36 +370,32 @@ func TestGenerateCdxComponentsOpenSSHPassphraseProtectedKey(t *testing.T) {
 		t.Fatal("failed to decode test PEM block")
 	}
 
-	components, err := GenerateCdxComponents(block)
+	finding, err := DescribeKey(block)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	assert.Len(t, components, 4)
+	require.NotNil(t, finding.Encryption)
+	require.NotNil(t, finding.Encryption.KDF)
+	require.Len(t, finding.Keys, 1)
 
-	cipher := components[1]
+	cipher := finding.Encryption.Cipher
 	assert.Equal(t, "AES-256-CTR", cipher.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveBlockCipher, cipher.CryptoProperties.AlgorithmProperties.Primitive)
-	assert.Equal(t, cdx.CryptoAlgorithmModeCTR, cipher.CryptoProperties.AlgorithmProperties.Mode)
+	assert.Equal(t, cryptography.BlockCipher, cipher.Primitive)
+	assert.Equal(t, cryptography.CTR, cipher.Mode)
 
-	kdf := components[2]
+	kdf := finding.Encryption.KDF
 	assert.Equal(t, "bcrypt", kdf.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveKDF, kdf.CryptoProperties.AlgorithmProperties.Primitive)
+	assert.Equal(t, cryptography.KeyDerivation, kdf.Primitive)
 
-	key := components[0]
-	assert.Equal(t, cdx.CryptoAssetTypeRelatedCryptoMaterial, key.CryptoProperties.AssetType)
-	assert.Equal(t, cdx.RelatedCryptoMaterialTypePrivateKey, key.CryptoProperties.RelatedCryptoMaterialProperties.Type)
-	assert.Equal(t, cdx.BOMReference(cipher.BOMRef), key.CryptoProperties.RelatedCryptoMaterialProperties.SecuredBy.AlgorithmRef)
-
-	pubKey := components[3]
+	pubKey := finding.Keys[0]
 	assert.Equal(t, "ED25519", pubKey.Name)
-	assert.Equal(t, cdx.CryptoAssetTypeRelatedCryptoMaterial, pubKey.CryptoProperties.AssetType)
-	assert.Equal(t, cdx.RelatedCryptoMaterialTypePublicKey, pubKey.CryptoProperties.RelatedCryptoMaterialProperties.Type)
+	assert.False(t, pubKey.Private)
 	assertEd25519PublicKeyValue(t, pubKey)
 }
 
-// chacha20-poly1305@openssh.com is an AEAD construction with no applicable CryptoAlgorithmMode, so
+// chacha20-poly1305@openssh.com is an AEAD construction with no applicable cipher mode, so
 // its extra detail is carried in ParameterSetIdentifier/CryptoFunctions instead.
-func TestGenerateCdxComponentsOpenSSHChaCha20Poly1305(t *testing.T) {
+func TestDescribeKeyOpenSSHChaCha20Poly1305(t *testing.T) {
 	// Generated with: ssh-keygen -t ed25519 -N testpassphrase -Z chacha20-poly1305@openssh.com -C "" -f id_ed25519
 	raw := []byte("-----BEGIN OPENSSH PRIVATE KEY-----\n" +
 		"b3BlbnNzaC1rZXktdjEAAAAAHWNoYWNoYTIwLXBvbHkxMzA1QG9wZW5zc2guY29tAAAABm\n" +
@@ -453,41 +411,37 @@ func TestGenerateCdxComponentsOpenSSHChaCha20Poly1305(t *testing.T) {
 		t.Fatal("failed to decode test PEM block")
 	}
 
-	components, err := GenerateCdxComponents(block)
+	finding, err := DescribeKey(block)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	assert.Len(t, components, 4)
+	require.NotNil(t, finding.Encryption)
+	require.NotNil(t, finding.Encryption.KDF)
+	require.Len(t, finding.Keys, 1)
 
-	cipher := components[1]
+	cipher := finding.Encryption.Cipher
 	assert.Equal(t, "ChaCha20-Poly1305", cipher.Name)
-	assert.Equal(t, cdx.CryptoPrimitiveAE, cipher.CryptoProperties.AlgorithmProperties.Primitive)
-	assert.Equal(t, "512-bit key (two 256-bit ChaCha20 subkeys: payload+MAC, length field), 64-bit sequence-number nonce, 128-bit tag", cipher.CryptoProperties.AlgorithmProperties.ParameterSetIdentifier)
-	if assert.NotNil(t, cipher.CryptoProperties.AlgorithmProperties.CryptoFunctions) {
-		assert.ElementsMatch(t,
-			[]cdx.CryptoFunction{cdx.CryptoFunctionEncrypt, cdx.CryptoFunctionDecrypt, cdx.CryptoFunctionTag},
-			*cipher.CryptoProperties.AlgorithmProperties.CryptoFunctions)
-	}
+	assert.Equal(t, cryptography.AuthenticatedEncryption, cipher.Primitive)
+	assert.Equal(t, "512-bit key (two 256-bit ChaCha20 subkeys: payload+MAC, length field), 64-bit sequence-number nonce, 128-bit tag", cipher.ParameterSet)
+	assert.ElementsMatch(t,
+		[]cryptography.Function{cryptography.Encrypt, cryptography.Decrypt, cryptography.Tag},
+		cipher.Functions)
 
-	pubKey := components[3]
+	pubKey := finding.Keys[0]
 	assert.Equal(t, "ED25519", pubKey.Name)
+	assert.False(t, pubKey.Private)
 	assertEd25519PublicKeyValue(t, pubKey)
 }
 
 // assertEd25519PublicKeyValue checks that an OpenSSH Ed25519 public key is described with its size and
 // its PKIX encoded key value. crypto/ssh hands the key back as an ed25519.PublicKey value, which
-// key.GenerateCdxComponent only started accepting once the pointer-only type switch was fixed.
-func assertEd25519PublicKeyValue(t *testing.T, pubKey cdx.Component) {
+// key.DescribeKey only started accepting once the pointer-only type switch was fixed.
+func assertEd25519PublicKeyValue(t *testing.T, pubKey cryptography.Key) {
 	t.Helper()
-	properties := pubKey.CryptoProperties.RelatedCryptoMaterialProperties
-	if assert.NotNil(t, properties.Size) {
-		assert.Equal(t, ed25519.PublicKeySize*8, *properties.Size)
+	if assert.NotNil(t, pubKey.SizeBits) {
+		assert.Equal(t, ed25519.PublicKeySize*8, *pubKey.SizeBits)
 	}
-	raw, err := base64.StdEncoding.DecodeString(properties.Value)
-	if !assert.NoError(t, err) {
-		return
-	}
-	parsed, err := x509.ParsePKIXPublicKey(raw)
+	parsed, err := x509.ParsePKIXPublicKey(pubKey.PublicDER)
 	if !assert.NoError(t, err) {
 		return
 	}
@@ -499,8 +453,8 @@ func assertEd25519PublicKeyValue(t *testing.T, pubKey cdx.Component) {
 // recognizably encrypted PKCS8 (its outer SEQUENCE decodes as AlgorithmIdentifier+OCTET STRING,
 // not the version-INTEGER-first shape of a real PrivateKeyInfo), so it should still be enriched
 // rather than falling back to a generic secret.
-func TestGenerateCdxComponentsMislabeledEncryptedPKCS8Key(t *testing.T) {
-	// Same DER as TestGenerateCdxComponentsPKCS8EncryptedKey, wrapped in a "PRIVATE KEY" label.
+func TestDescribeKeyMislabeledEncryptedPKCS8Key(t *testing.T) {
+	// Same DER as TestDescribeKeyPKCS8EncryptedKey, wrapped in a "PRIVATE KEY" label.
 	raw := []byte("-----BEGIN PRIVATE KEY-----\n" +
 		"MIIFNTBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQpSWo8bNANk2fHXl2\n" +
 		"PVxCsAICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEGJ+KfImD/Z6emMe\n" +
@@ -538,19 +492,19 @@ func TestGenerateCdxComponentsMislabeledEncryptedPKCS8Key(t *testing.T) {
 	}
 	assert.Equal(t, "PRIVATE KEY", block.Type)
 
-	components, err := GenerateCdxComponents(block)
+	finding, err := DescribeKey(block)
 	if err != nil {
 		t.Fatalf("expected no error for a mislabeled encrypted key, got: %v", err)
 	}
-	assert.Len(t, components, 3)
-	assert.Equal(t, cdx.CryptoAssetTypeRelatedCryptoMaterial, components[0].CryptoProperties.AssetType)
-	assert.Equal(t, cdx.RelatedCryptoMaterialTypePrivateKey, components[0].CryptoProperties.RelatedCryptoMaterialProperties.Type)
+	require.NotNil(t, finding.Encryption)
+	require.NotNil(t, finding.Encryption.KDF)
+	assert.Empty(t, finding.Keys)
 }
 
 // A "PRIVATE KEY" block that is neither a valid PrivateKeyInfo nor shaped like an
 // EncryptedPrivateKeyInfo is genuinely malformed, not encrypted, and must still surface as an
 // error rather than being misidentified as an encrypted key.
-func TestGenerateCdxComponentsUnencryptedMalformedPKCS8KeyStillErrors(t *testing.T) {
+func TestDescribeKeyUnencryptedMalformedPKCS8KeyStillErrors(t *testing.T) {
 	raw := []byte("-----BEGIN PRIVATE KEY-----\n" +
 		"MAA=\n" +
 		"-----END PRIVATE KEY-----")
@@ -560,26 +514,26 @@ func TestGenerateCdxComponentsUnencryptedMalformedPKCS8KeyStillErrors(t *testing
 		t.Fatal("failed to decode test PEM block")
 	}
 
-	_, err := GenerateCdxComponents(block)
+	_, err := DescribeKey(block)
 	assert.Error(t, err)
 }
 
 // Post-quantum keys that crypto/x509 cannot parse yet must still be named in the CBOM,
 // not dropped or recorded as an unnamed secret. The keys are the examples from RFC 9881 (ML-DSA),
 // RFC 9935 (ML-KEM) and RFC 9909 (SLH-DSA).
-func TestGenerateCdxComponentsPostQuantumKeys(t *testing.T) {
+func TestDescribeKeyPostQuantumKeys(t *testing.T) {
 	tests := []struct {
 		file     string
 		wantName string
 		wantOID  string
-		wantType cdx.RelatedCryptoMaterialType
+		private  bool
 	}{
-		{file: "mlkem768_public.pem", wantName: "ML-KEM-768", wantOID: "2.16.840.1.101.3.4.4.2", wantType: cdx.RelatedCryptoMaterialTypePublicKey},
-		{file: "mlkem768_seed_private.pem", wantName: "ML-KEM-768", wantOID: "2.16.840.1.101.3.4.4.2", wantType: cdx.RelatedCryptoMaterialTypePrivateKey},
-		{file: "mldsa65_public.pem", wantName: "ML-DSA-65", wantOID: "2.16.840.1.101.3.4.3.18", wantType: cdx.RelatedCryptoMaterialTypePublicKey},
-		{file: "mldsa44_both_private.pem", wantName: "ML-DSA-44", wantOID: "2.16.840.1.101.3.4.3.17", wantType: cdx.RelatedCryptoMaterialTypePrivateKey},
-		{file: "slhdsa_sha2_128s_public.pem", wantName: "SLH-DSA-SHA2-128s", wantOID: "2.16.840.1.101.3.4.3.20", wantType: cdx.RelatedCryptoMaterialTypePublicKey},
-		{file: "slhdsa_sha2_128s_private.pem", wantName: "SLH-DSA-SHA2-128s", wantOID: "2.16.840.1.101.3.4.3.20", wantType: cdx.RelatedCryptoMaterialTypePrivateKey},
+		{file: "mlkem768_public.pem", wantName: "ML-KEM-768", wantOID: "2.16.840.1.101.3.4.4.2"},
+		{file: "mlkem768_seed_private.pem", wantName: "ML-KEM-768", wantOID: "2.16.840.1.101.3.4.4.2", private: true},
+		{file: "mldsa65_public.pem", wantName: "ML-DSA-65", wantOID: "2.16.840.1.101.3.4.3.18"},
+		{file: "mldsa44_both_private.pem", wantName: "ML-DSA-44", wantOID: "2.16.840.1.101.3.4.3.17", private: true},
+		{file: "slhdsa_sha2_128s_public.pem", wantName: "SLH-DSA-SHA2-128s", wantOID: "2.16.840.1.101.3.4.3.20"},
+		{file: "slhdsa_sha2_128s_private.pem", wantName: "SLH-DSA-SHA2-128s", wantOID: "2.16.840.1.101.3.4.3.20", private: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
@@ -592,19 +546,20 @@ func TestGenerateCdxComponentsPostQuantumKeys(t *testing.T) {
 				t.Fatalf("no PEM block in %s", tt.file)
 			}
 
-			components, err := GenerateCdxComponents(block)
+			finding, err := DescribeKey(block)
 			if err != nil {
 				t.Fatalf("expected no error, got: %v", err)
 			}
-			assert.Len(t, components, 1)
-			assert.Equal(t, tt.wantName, components[0].Name)
-			assert.Equal(t, tt.wantOID, components[0].CryptoProperties.OID)
-			assert.Equal(t, tt.wantType, components[0].CryptoProperties.RelatedCryptoMaterialProperties.Type)
+			require.Len(t, finding.Keys, 1)
+			assert.Nil(t, finding.Encryption)
+			assert.Equal(t, tt.wantName, finding.Keys[0].Algorithm.Name)
+			assert.Equal(t, tt.wantOID, finding.Keys[0].Algorithm.OID)
+			assert.Equal(t, tt.private, finding.Keys[0].Private)
 		})
 	}
 }
 
-func TestGenerateCdxComponentsPostQuantumPublicKeyOfWrongSizeStillErrors(t *testing.T) {
+func TestDescribeKeyPostQuantumPublicKeyOfWrongSizeStillErrors(t *testing.T) {
 	der, err := asn1.Marshal(struct {
 		Algorithm pkix.AlgorithmIdentifier
 		PublicKey asn1.BitString
@@ -616,6 +571,6 @@ func TestGenerateCdxComponentsPostQuantumPublicKeyOfWrongSizeStillErrors(t *test
 		t.Fatal(err)
 	}
 
-	_, err = GenerateCdxComponents(&pem.Block{Type: string(BlockTypePublicKey), Bytes: der})
+	_, err = DescribeKey(&pem.Block{Type: string(BlockTypePublicKey), Bytes: der})
 	assert.Error(t, err)
 }
