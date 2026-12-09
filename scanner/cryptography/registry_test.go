@@ -35,12 +35,12 @@ func TestLookupCurve(t *testing.T) {
 
 	// Check common equivalent names and preserve the distinction between curve families.
 	for name, want := range map[string]Curve{
-		"prime256v1": CurveP256,
-		"P-256":      CurveP256,
-		"secp256k1":  CurveSecp256k1,
-		"x25519":     CurveX25519,
-		"Ed25519":    CurveEd25519,
-		"B-233":      CurveSect233r1,
+		"prime256v1":   CurveP256,
+		"P-256":        CurveP256,
+		"secp256k1":    CurveSecp256k1,
+		"x25519":       CurveX25519,
+		"Edwards25519": CurveEd25519,
+		"B-233":        CurveSect233r1,
 	} {
 		curve, ok := LookupCurve(name)
 		require.True(t, ok)

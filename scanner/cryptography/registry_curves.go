@@ -43,7 +43,7 @@ const (
 	CurveBrainpoolP512r1 Curve = "brainpoolP512r1"
 	CurveX25519          Curve = "Curve25519"
 	CurveX448            Curve = "Curve448"
-	CurveEd25519         Curve = "Edwards25519"
+	CurveEd25519         Curve = "Ed25519"
 	CurveEd448           Curve = "Edwards448"
 )
 
@@ -80,7 +80,7 @@ var curveDefinitions = map[Curve]struct {
 	// RFC 8410 identifiers name algorithms tied to a single curve.
 	CurveX25519:  {255, []string{"X25519", "1.3.101.110"}},
 	CurveX448:    {448, []string{"X448", "1.3.101.111"}},
-	CurveEd25519: {255, []string{"Ed25519", "1.3.101.112"}},
+	CurveEd25519: {255, []string{"Edwards25519", "1.3.101.112"}},
 	CurveEd448:   {448, []string{"Ed448", "1.3.101.113"}},
 }
 

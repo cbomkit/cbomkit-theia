@@ -74,21 +74,15 @@ func (m Mapper) algorithmComponent(algorithm cryptography.Algorithm, evidence *c
 }
 
 func (m Mapper) setAlgorithmCurve(properties *cdx.CryptoAlgorithmProperties, curve cryptography.Curve) {
-	// Preserve the legacy spelling when writing Ed25519 to the free-text field.
-	name := string(curve)
-	if curve == cryptography.CurveEd25519 {
-		name = "Ed25519"
-	}
-
 	// Use the registered identifier when the selected schema supports it.
 	switch m.version {
 	case cyclonedx.BOMVersion16:
-		properties.Curve = name
+		properties.Curve = string(curve)
 	case cyclonedx.BOMVersion17:
 		if registered := registeredCurveName(curve); registered != "" {
 			properties.EllipticCurve = registered
 		} else {
-			properties.Curve = name
+			properties.Curve = string(curve)
 		}
 	}
 }
@@ -102,10 +96,8 @@ func registeredCurveName(curve cryptography.Curve) string {
 		return "secg/" + string(curve)
 	case cryptography.CurveBrainpoolP256r1, cryptography.CurveBrainpoolP384r1, cryptography.CurveBrainpoolP512r1:
 		return "brainpool/" + string(curve)
-	case cryptography.CurveX25519, cryptography.CurveX448:
+	case cryptography.CurveX25519, cryptography.CurveX448, cryptography.CurveEd25519:
 		return "other/" + string(curve)
-	case cryptography.CurveEd25519:
-		return "other/Ed25519"
 	case cryptography.CurveEd448:
 		return "other/Ed448"
 	}
