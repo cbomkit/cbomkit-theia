@@ -155,3 +155,5 @@ Scan trusted inputs and review generated CBOMs and logs before sharing them. Sca
 ## License
 
 IBM Research contributed CBOMkit-theia to the Post-Quantum Cryptography Alliance (PQCA) as part of CBOMkit. The project is licensed under the [Apache License 2.0](LICENSE).
+
+Third-party Go modules keep their own licenses. CI checks them against an allow list with [go-licenses](https://github.com/google/go-licenses), and the container image includes their license files under `/licenses`.

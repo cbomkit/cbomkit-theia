@@ -27,16 +27,24 @@ ENV GOPROXY=https://proxy.golang.org,direct
 ENV GOINSECURE=*
 ENV GONOSUMDB=*
 
+RUN go install github.com/google/go-licenses/v2@v2.0.1
+
 COPY go.mod go.sum ./
 RUN go mod download -x
 COPY . ./
 
 RUN CGO_ENABLED=0 GOOS=linux go build -o ./cbomkit-theia
 
+# Collect the license files of all linked dependencies. go-licenses needs GOROOT to
+# recognize standard library packages.
+RUN GOROOT=$(go env GOROOT) CGO_ENABLED=0 GOOS=linux go-licenses save . --save_path=/licenses \
+    && cp LICENSE /licenses/LICENSE
+
 FROM alpine
 
 WORKDIR /app
 
 COPY --from=builder /app/cbomkit-theia /app
+COPY --from=builder /licenses /licenses
 
 ENTRYPOINT ["/app/cbomkit-theia"]
