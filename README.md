@@ -76,7 +76,7 @@ All registered plugins are selected by default. The Java security plugin runs on
 | --- | --- |
 | `certificates` | Finds X.509 certificates and records their signature algorithms and public keys. |
 | `secrets` | Detects secrets and keys using Gitleaks rules and project-specific rules. |
-| `opensslconf` | Adds TLS protocol versions and cipher suites from OpenSSL configuration. |
+| `opensslconf` | Adds TLS protocol versions and cipher suites from OpenSSL configuration, and in CycloneDX 1.7 the configured key-exchange groups on the suites they apply to (`cipherSuites[].tlsGroups`). |
 | `javasecurity` | Checks algorithms in the supplied CBOM against the JDK's `java.security` restrictions. |
 
 Set `plugins` in the YAML file to save a selection. Use `--plugins` or `-p` to override that selection for a single run.
