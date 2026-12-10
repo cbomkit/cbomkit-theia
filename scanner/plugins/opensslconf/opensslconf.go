@@ -43,7 +43,7 @@ func NewOpenSSLConfPlugin() (plugins.Plugin, error) { return &Plugin{}, nil }
 func (*Plugin) GetName() string { return "OpenSSL Config Plugin" }
 
 func (*Plugin) GetExplanation() string {
-	return "Scans for OpenSSL configuration files (openssl.cnf) and adds selected TLS settings (Min/MaxProtocol, CipherString, Groups/Curves, Options, CAfile/CApath, default_md) to the CBOM as component properties. Groups/Curves are matched case-insensitively (Groups preferred when both are set in the same section); a match in an earlier preferred section wins over a later section even when the later section's directive name would otherwise be preferred."
+	return "Scans for OpenSSL configuration files (openssl.cnf) and adds selected TLS settings (Min/MaxProtocol, CipherString, Groups/Curves, Options, CAfile/CApath, default_md) to the CBOM as component properties. Groups/Curves are matched case-insensitively (Groups preferred when both are set in the same section); a match in an earlier preferred section wins over a later section even when the later section's directive name would otherwise be preferred. When Groups is set without a TLS 1.3 protocol or suite, OpenSSL's defaults (MaxProtocol TLSv1.3, default TLS 1.3 Ciphersuites) are assumed for tlsGroups and recorded as theia:openssl:assumedDefault properties."
 }
 
 func (*Plugin) GetType() plugins.PluginType { return plugins.PluginTypeAppend }
@@ -137,6 +137,15 @@ func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version provc
 			}
 		}
 
+		// A config may set Groups and nothing else about the protocol. OpenSSL
+		// then still negotiates TLS 1.3 with its default TLS 1.3 suites, and the
+		// configured groups apply there, so fill in those defaults and say so.
+		// Only CycloneDX 1.7 can carry tlsGroups, so only it needs them.
+		var assumed []string
+		if version == provcdx.BOMVersion17 {
+			versions, suites, assumed = addTLS13Defaults(f.settings, versions, suites, groups)
+		}
+
 		// Resolve cipher suites once and map them into each configured TLS version.
 		cipherSuites := tls.DescribeCipherSuites(suites)
 		if len(cipherSuites) == 0 {
@@ -149,7 +158,19 @@ func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version provc
 			// group list can be mapped accurately.
 			if version == provcdx.BOMVersion17 {
 				for i := range protocolComponents {
-					tls.AddTLSGroups(&protocolComponents[i], groups)
+					protocol := &protocolComponents[i]
+					tls.AddTLSGroups(protocol, groups)
+					if tlsVersion == "1.3" && len(assumed) > 0 && protocol.CryptoProperties != nil &&
+						protocol.CryptoProperties.ProtocolProperties != nil {
+						props := make([]cdx.Property, 0, len(assumed))
+						if protocol.Properties != nil {
+							props = append(props, *protocol.Properties...)
+						}
+						for _, a := range assumed {
+							props = append(props, cdx.Property{Name: "theia:openssl:assumedDefault", Value: a})
+						}
+						protocol.Properties = &props
+					}
 				}
 			}
 			components = append(components, protocolComponents...)
@@ -162,6 +183,57 @@ func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version provc
 
 	provcdx.AddComponents(bom, components)
 	return nil
+}
+
+// defaultTLS13Ciphersuites is OpenSSL's default TLS 1.3 suite list (the
+// Ciphersuites setting), in OpenSSL's preference order.
+var defaultTLS13Ciphersuites = []string{"TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_128_GCM_SHA256"}
+
+// addTLS13Defaults returns versions and suites extended so that the configured
+// groups reach a TLS 1.3 protocol component when OpenSSL would negotiate
+// TLS 1.3 with them: the group list maps accurately, MaxProtocol is unset or
+// TLSv1.3, and the config does not already give a TLS 1.3 component with a
+// TLS 1.3 suite. It adds TLS 1.3 to versions when MaxProtocol is unset, and
+// OpenSSL's default TLS 1.3 suites when no TLS 1.3 suite is configured, and
+// returns one note per value it assumed. Otherwise the inputs come back as
+// they were.
+func addTLS13Defaults(cfg map[string]map[string]string, versions, suites []string, groups tls.GroupList) ([]string, []string, []string) {
+	if len(groups.Groups) == 0 || !groups.Accurate() {
+		return versions, suites, nil
+	}
+	maxProto, maxSet := getFirstKey(cfg, []string{"system_default_sect", "default", "openssl_init"}, "MaxProtocol")
+	if maxSet {
+		m := tlsVersionRe.FindStringSubmatch(strings.TrimSpace(maxProto))
+		if len(m) != 2 || m[1] != "1.3" {
+			return versions, suites, nil
+		}
+	}
+	var assumed []string
+	has13 := false
+	for _, v := range versions {
+		if v == "1.3" {
+			has13 = true
+		}
+	}
+	if !has13 {
+		versions = append(append([]string{}, versions...), "1.3")
+		sort.Strings(versions)
+		assumed = append(assumed, "MaxProtocol=TLSv1.3 (OpenSSL default; not set in this file)")
+	}
+	tls13Suite := false
+	for _, s := range suites {
+		if tls.IsTLS13Suite(s) {
+			tls13Suite = true
+			break
+		}
+	}
+	if !tls13Suite {
+		merged := append(append([]string{}, suites...), defaultTLS13Ciphersuites...)
+		sort.Strings(merged)
+		suites = merged
+		assumed = append(assumed, "Ciphersuites="+strings.Join(defaultTLS13Ciphersuites, ":")+" (OpenSSL default; not set in this file)")
+	}
+	return versions, suites, assumed
 }
 
 type configFinding struct {

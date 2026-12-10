@@ -79,6 +79,16 @@ func isTLS13Suite(cs *cipherSuite) bool {
 	return len(cs.TLSVersion) == 1 && cs.TLSVersion[0] == "TLS1.3"
 }
 
+// IsTLS13Suite reports whether the IANA-named suite is a TLS 1.3 suite in the
+// cipher suite table. Unknown names and table load errors give false.
+func IsTLS13Suite(suiteName string) bool {
+	if err := loadCipherSuitesDB(); err != nil {
+		return false
+	}
+	cs, ok := cipherSuiteDB.byName[suiteName]
+	return ok && isTLS13Suite(cs)
+}
+
 // AddTLSGroups sets cipherSuites[].tlsGroups on a TLS protocol component
 // as the CycloneDX mapper emits it, using GroupsForCipherSuite for each
 // suite. Suites it maps to no group are left without tlsGroups.

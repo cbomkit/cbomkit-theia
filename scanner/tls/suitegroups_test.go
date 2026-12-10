@@ -64,3 +64,9 @@ func TestGroupsForCipherSuite(t *testing.T) {
 		})
 	}
 }
+
+func TestIsTLS13Suite(t *testing.T) {
+	assert.True(t, IsTLS13Suite("TLS_AES_256_GCM_SHA384"))
+	assert.False(t, IsTLS13Suite("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"))
+	assert.False(t, IsTLS13Suite("not-a-suite"))
+}
