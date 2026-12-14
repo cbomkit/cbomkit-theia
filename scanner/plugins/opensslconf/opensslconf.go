@@ -69,6 +69,7 @@ func (p *Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version provc
 			}
 			rc, err := fs.Open(path)
 			if err != nil {
+				log.WithField("path", path).WithError(err).Warn("Cannot open file, skipping")
 				return nil // skip unreadable files
 			}
 			defer rc.Close()

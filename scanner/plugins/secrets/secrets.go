@@ -98,6 +98,7 @@ func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version cyclone
 
 		readCloser, err := fs.Open(path)
 		if err != nil {
+			log.WithField("path", path).WithError(err).Warn("Cannot open file, skipping")
 			return nil // skip and continue
 		}
 		defer readCloser.Close()
@@ -105,7 +106,7 @@ func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version cyclone
 		limitReader := io.LimitReader(readCloser, maxFileSize+1)
 		content, err := io.ReadAll(limitReader)
 		if err != nil {
-			log.WithField("path", path).Warn("Unable to read file")
+			log.WithField("path", path).WithError(err).Warn("Unable to read file")
 			return nil
 		}
 
