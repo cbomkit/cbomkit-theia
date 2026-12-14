@@ -114,6 +114,11 @@ func runScan(bomFilePath string, requestedVersion cyclonedx.BOMVersion, fs files
 		plugins = append(plugins, plugin)
 	}
 
+	inputComponents := 0
+	if bom.Components != nil {
+		inputComponents = len(*bom.Components)
+	}
+
 	// Enrich the BOM with the selected version before encoding it.
 	scan := newScanner(plugins)
 	newBom, err := scan.scan(bom, fs, version)
@@ -128,6 +133,11 @@ func runScan(bomFilePath string, requestedVersion cyclonedx.BOMVersion, fs files
 		}
 		newBom.Version++
 	}
+
+	if err := cyclonedx.MakeReproducible(newBom, inputComponents); err != nil {
+		return err
+	}
+
 	return document.Write(target)
 }
 
