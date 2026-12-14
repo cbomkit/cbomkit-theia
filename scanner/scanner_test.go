@@ -37,6 +37,7 @@ import (
 	"github.com/cbomkit/cbomkit-theia/provider/filesystem"
 	"github.com/cbomkit/cbomkit-theia/scanner/plugins"
 	"github.com/spf13/viper"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -348,6 +349,55 @@ func TestEnrichmentWritesJavaRestrictionProperties(t *testing.T) {
 			require.NotNil(t, algorithm.Properties)
 			require.Len(t, *algorithm.Properties, 3)
 			require.Equal(t, "ibm:cryptography:restriction:rule", (*algorithm.Properties)[0].Name)
+		})
+	}
+}
+
+func TestOutputIsReproducible(t *testing.T) {
+	viper.Set("plugins", GetAllPluginNames())
+	t.Cleanup(func() { viper.Set("plugins", nil) })
+
+	// Input components are not in bom-ref order and have a field the SDK drops ("description":
+	// ""); they must keep their refs, position and fields.
+	inputComponents := []string{
+		`{"type":"application","name":"z","bom-ref":"z","description":""}`,
+		`{"type":"application","name":"a","bom-ref":"a"}`,
+	}
+	inputBOM := filepath.Join(t.TempDir(), "bom.json")
+	require.NoError(t, os.WriteFile(inputBOM, []byte(`{"bomFormat":"CycloneDX","specVersion":"1.7","components":[`+
+		inputComponents[0]+`,`+inputComponents[1]+`]}`), 0o600))
+
+	testCases := []struct {
+		name    string
+		dir     string
+		bomPath string
+	}{
+		{name: "openssl", dir: "../testdata/openssl/dir"},
+		{name: "certificate with input BOM", dir: "../testdata/certificate/dir", bomPath: inputBOM},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			scan := func() map[string]any {
+				out := new(bytes.Buffer)
+				require.NoError(t, runScan(tc.bomPath, "", filesystem.NewPlainFilesystem(tc.dir), out))
+				var bom map[string]any
+				require.NoError(t, json.Unmarshal(out.Bytes(), &bom))
+				delete(bom, "serialNumber")
+				delete(bom["metadata"].(map[string]any), "timestamp")
+				return bom
+			}
+			first := scan()
+			assert.Equal(t, first, scan())
+
+			if tc.bomPath != "" {
+				components := first["components"].([]any)
+				require.Greater(t, len(components), len(inputComponents))
+				for i, expected := range inputComponents {
+					actual, err := json.Marshal(components[i])
+					require.NoError(t, err)
+					assert.JSONEq(t, expected, string(actual))
+				}
+			}
 		})
 	}
 }
