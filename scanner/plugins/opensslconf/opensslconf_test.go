@@ -506,3 +506,18 @@ func Test_UpdateBOM16_groups_only_adds_nothing(t *testing.T) {
 		assert.Nil(t, c.CryptoProperties, "no protocol component expected, got %s", c.Name)
 	}
 }
+
+func TestTLSGroupsAvoidFalseDefaults(t *testing.T) {
+	for name, conf := range map[string]string{
+		"empty":   "[system_default_sect]\nGroups=X25519\nCiphersuites=\n",
+		"unknown": "[system_default_sect]\nGroups=X25519\nciphersuites=UNKNOWN\n",
+		"req":     "[req]\nGroups=X25519\n",
+		"ca":      "[ca_default]\nCurves=P-256\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			bom := scanOpenSSLConf(t, conf)
+			assert.Empty(t, tlsGroupsBySuite(bom))
+			assert.Empty(t, propertyValues(bom, "theia:openssl:assumedDefault"))
+		})
+	}
+}

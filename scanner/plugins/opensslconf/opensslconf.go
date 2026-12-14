@@ -208,6 +208,21 @@ func addTLS13Defaults(cfg map[string]map[string]string, versions, suites []strin
 			return versions, suites, nil
 		}
 	}
+	tls13Suite := false
+	for _, s := range suites {
+		if tls.IsTLS13Suite(s) {
+			tls13Suite = true
+			break
+		}
+	}
+	if !tls13Suite {
+		// An explicit empty or unrecognized list must not enable default suites.
+		for _, section := range tlsConfigSections {
+			if _, ok := lookupKeyCI(cfg[section], []string{"Ciphersuites"}); ok {
+				return versions, suites, nil
+			}
+		}
+	}
 	var assumed []string
 	has13 := false
 	for _, v := range versions {
@@ -219,13 +234,6 @@ func addTLS13Defaults(cfg map[string]map[string]string, versions, suites []strin
 		versions = append(append([]string{}, versions...), "1.3")
 		sort.Strings(versions)
 		assumed = append(assumed, "MaxProtocol=TLSv1.3 (OpenSSL default; not set in this file)")
-	}
-	tls13Suite := false
-	for _, s := range suites {
-		if tls.IsTLS13Suite(s) {
-			tls13Suite = true
-			break
-		}
 	}
 	if !tls13Suite {
 		merged := append(append([]string{}, suites...), defaultTLS13Ciphersuites...)
@@ -433,12 +441,14 @@ func extractRelevantProperties(cfg map[string]map[string]string) []cdx.Property 
 	return properties
 }
 
+var tlsConfigSections = []string{"system_default_sect", "default", "openssl_init"}
+
 // detectGroups parses the Groups (or Curves) directive for tlsGroups. Unlike
 // the property, it reads only the preferred sections: a Groups line in some
 // other section may configure a different SSL context, so it isn't taken as
 // the groups of the system default context. No match gives an empty list.
 func detectGroups(cfg map[string]map[string]string) tls.GroupList {
-	for _, s := range propertySections {
+	for _, s := range tlsConfigSections {
 		if sec, ok := cfg[s]; ok {
 			if v, ok := lookupKeyCI(sec, []string{"Groups", "Curves"}); ok {
 				return tls.ParseOpenSSLGroups(v)
