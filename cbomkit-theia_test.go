@@ -40,8 +40,10 @@ import (
 	"go.uber.org/dig"
 )
 
-var testFileFolder = "./testdata"
-var dirExtension = "/dir"
+var (
+	testFileFolder = "./testdata"
+	dirExtension   = "/dir"
+)
 
 func TestEmpty(t *testing.T) {
 	bom, err := runScanAndReceiveCBOM("/empty")
@@ -296,4 +298,40 @@ func createScannerConfig(target io.Writer, testPath string) (*dig.Container, err
 	}
 
 	return container, nil
+}
+
+func TestDocumentationIsSkipped(t *testing.T) {
+	bom, err := runScanAndReceiveCBOM("/documentation")
+	assert.NoError(t, err)
+
+	locations := make(map[string]int)
+	if bom.Components != nil {
+		for _, component := range *bom.Components {
+			if component.Evidence == nil || component.Evidence.Occurrences == nil {
+				continue
+			}
+			for _, occurrence := range *component.Evidence.Occurrences {
+				locations[occurrence.Location]++
+			}
+		}
+	}
+
+	for _, documentation := range []string{
+		"README.md",
+		"docs/index.rst",
+		"docs/guide.adoc",
+		"usr/share/man/man1/foo.1",
+		"usr/share/doc/foo/README.Debian",
+		"lib/python3.12/site-packages/foo-1.0.dist-info/METADATA",
+		"node_modules/bar/CHANGELOG.md",
+	} {
+		assert.Zerof(t, locations[documentation], "document file %s was reported when it shouldn't have been", documentation)
+	}
+	for _, real := range []string{
+		"config/app.env",
+		"certs/server.pem",
+		"lib/python3.12/site-packages/foo/settings.py",
+	} {
+		assert.NotZerof(t, locations[real], "%s should have been found and reported", real)
+	}
 }
