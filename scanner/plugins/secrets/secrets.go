@@ -90,6 +90,10 @@ func (*Plugin) updateBOM(fs filesystem.Filesystem, bom *cdx.BOM, version cyclone
 	output := mapper.New(version)
 	components := make([]cdx.Component, 0)
 	if err := fs.WalkDir(func(path string) error {
+		if plugins.ShouldSkipDocumentation(path) {
+			log.WithField("path", path).Debug("Skipping documentation file")
+			return nil
+		}
 		// Skip large files
 		maxFileSize := viper.GetInt64("keys.max_file_size")
 		if maxFileSize <= 0 {

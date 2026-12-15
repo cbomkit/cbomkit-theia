@@ -26,17 +26,20 @@ import (
 
 	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
 	"github.com/cbomkit/cbomkit-theia/scanner"
+	pluginpackage "github.com/cbomkit/cbomkit-theia/scanner/plugins"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
 
-var cfgFile string
-var bomFilePath string
-var activatedPlugins []string
-var ignorePatterns []string
-var logLevel string
+var (
+	cfgFile          string
+	bomFilePath      string
+	activatedPlugins []string
+	ignorePatterns   []string
+	logLevel         string
+)
 
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
@@ -134,6 +137,8 @@ func init() {
 		PersistentFlags().
 		StringSliceVar(&ignorePatterns, "ignore", []string{}, "file path patterns to ignore during scanning (glob syntax, e.g. 'testdata/,*.tmp')")
 
+	rootCmd.PersistentFlags().Bool("skip-documentation", true, "skips documentation files such as Markdown, reStructuredText, READMEs, LICENSES, manpages, etc. in secrets and certificate plugins")
+
 	// add log level flag
 	rootCmd.
 		PersistentFlags().
@@ -174,8 +179,9 @@ func requestedBOMVersion(cmd *cobra.Command) (cyclonedx.BOMVersion, error) {
 // and viper.WriteConfig would save its value into the config file.
 func bindPersistentFlags() error {
 	for key, flag := range map[string]string{
-		"plugins":   "plugins",
-		"log_level": "log-level",
+		"plugins":                          "plugins",
+		"log_level":                        "log-level",
+		pluginpackage.SkipDocumentationKey: "skip-documentation",
 	} {
 		if err := viper.BindPFlag(key, rootCmd.PersistentFlags().Lookup(flag)); err != nil {
 			return err
@@ -184,8 +190,10 @@ func bindPersistentFlags() error {
 	return nil
 }
 
-const configName = "config"
-const configType = "yaml"
+const (
+	configName = "config"
+	configType = "yaml"
+)
 
 // initConfig loads the stored configuration and applies runtime settings.
 func initConfig() {
@@ -208,10 +216,11 @@ func initConfig() {
 	// Share the built-in defaults between runtime lookup and first-run creation.
 	allPlugins := scanner.GetAllPluginNames()
 	defaults := map[string]any{
-		"docker_host": "unix:///var/run/docker.sock",
-		"plugins":     allPlugins,
-		"ignore":      []string{},
-		"log_level":   "info",
+		"docker_host":                      "unix:///var/run/docker.sock",
+		"plugins":                          allPlugins,
+		"ignore":                           []string{},
+		"log_level":                        "info",
+		pluginpackage.SkipDocumentationKey: true,
 	}
 	for key, value := range defaults {
 		viper.SetDefault(key, value)
@@ -249,7 +258,7 @@ func writeDefaultConfig(configDir string, defaults map[string]any) error {
 	// Resolve the target and create the directory for the managed config.
 	target := cfgFile
 	if target == "" {
-		if err := os.MkdirAll(configDir, 0755); err != nil {
+		if err := os.MkdirAll(configDir, 0o755); err != nil {
 			return err
 		}
 		target = filepath.Join(configDir, configName+"."+configType)
