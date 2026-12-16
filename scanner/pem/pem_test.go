@@ -21,9 +21,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/json"
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cbomkit/cbomkit-theia/scanner/cryptography"
@@ -633,4 +635,87 @@ func TestDescribeKeyPostQuantumPublicKeyOfWrongSizeStillErrors(t *testing.T) {
 
 	_, err = DescribeKey(&pem.Block{Type: string(BlockTypePublicKey), Bytes: der})
 	assert.Error(t, err)
+}
+
+// PEM embedded in YAML or JSON is found as well as PEM written flush left (#291).
+func TestParsePEMToBlocksFindsEmbeddedPEM(t *testing.T) {
+	// The contents of a block do not matter to PEM decoding; these bytes give base64 with + and /.
+	payload := func(n int, seed byte) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte(i*7) + seed
+		}
+		return b
+	}
+	certBlock := &pem.Block{Type: "CERTIFICATE", Bytes: payload(400, 1)}
+	keyBlock := &pem.Block{Type: "PRIVATE KEY", Bytes: payload(120, 9)}
+	legacyBlock := &pem.Block{
+		Type:    "RSA PRIVATE KEY",
+		Headers: map[string]string{"Proc-Type": "4,ENCRYPTED", "DEK-Info": "AES-128-CBC,00112233445566778899AABBCCDDEEFF"},
+		Bytes:   payload(200, 3),
+	}
+	cert := string(pem.EncodeToMemory(certBlock))
+	key := string(pem.EncodeToMemory(keyBlock))
+	legacy := string(pem.EncodeToMemory(legacyBlock))
+
+	indent := func(s, prefix string) string {
+		lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+		for i := range lines {
+			lines[i] = prefix + lines[i]
+		}
+		return strings.Join(lines, "\n") + "\n"
+	}
+	jsonString := func(field, value string) string {
+		encoded, err := json.Marshal(map[string]string{field: value})
+		require.NoError(t, err)
+		return string(encoded)
+	}
+
+	for _, testCase := range []struct {
+		name string
+		raw  string
+		want []*pem.Block
+	}{
+		// Flush left, as before.
+		{"flush left", cert + key, []*pem.Block{certBlock, keyBlock}},
+		{"flush left with CRLF", strings.ReplaceAll(cert+key, "\n", "\r\n"), []*pem.Block{certBlock, keyBlock}},
+		{"flush left without a final line break", strings.TrimSuffix(cert, "\n"), []*pem.Block{certBlock}},
+		{"flush left legacy encrypted key", legacy, []*pem.Block{legacyBlock}},
+		{"END and BEGIN with no line break between", strings.TrimSuffix(cert, "\n") + key, []*pem.Block{certBlock, keyBlock}},
+		// Embedded.
+		{"YAML block scalar", "kind: ConfigMap\ndata:\n  ca.crt: |\n" + indent(cert, "    ") + "  other: value\n", []*pem.Block{certBlock}},
+		{"YAML block scalar indented with tabs", "key: |\n" + indent(key, "\t\t"), []*pem.Block{keyBlock}},
+		{"YAML block scalar with a legacy encrypted key", "key: |\n" + indent(legacy, "  "), []*pem.Block{legacyBlock}},
+		{"YAML double-quoted string", "key: \"" + strings.ReplaceAll(strings.TrimSuffix(key, "\n"), "\n", `\n`) + "\"\n", []*pem.Block{keyBlock}},
+		{"JSON string", jsonString("certificate", cert), []*pem.Block{certBlock}},
+		{"JSON string without a final line break", jsonString("certificate", strings.TrimSuffix(cert, "\n")), []*pem.Block{certBlock}},
+		{"JSON string with two blocks", jsonString("chain", cert+key), []*pem.Block{certBlock, keyBlock}},
+		{"JSON string with escaped slashes", strings.ReplaceAll(jsonString("certificate", cert), "/", `\/`), []*pem.Block{certBlock}},
+		{"JSON string with escaped CRLF", jsonString("certificate", strings.ReplaceAll(cert, "\n", "\r\n")), []*pem.Block{certBlock}},
+		{"JSON string with + escaped as by System.Text.Json", strings.ReplaceAll(jsonString("certificate", cert), "+", `\u002B`), []*pem.Block{certBlock}},
+		{"flush left and indented in one file", cert + "key: |\n" + indent(key, "  "), []*pem.Block{certBlock, keyBlock}},
+		{"unterminated block before a valid one", "\"-----BEGIN CERTIFICATE-----\\nAAAA\"\n" + key, []*pem.Block{keyBlock}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			blocks := parsePEMToBlocks([]byte(testCase.raw))
+			require.Len(t, blocks, len(testCase.want))
+			for i, block := range blocks {
+				assert.Equal(t, testCase.want[i].Type, block.Type)
+				assert.Equal(t, testCase.want[i].Bytes, block.Bytes)
+				if len(testCase.want[i].Headers) > 0 {
+					assert.Equal(t, testCase.want[i].Headers, block.Headers)
+				}
+			}
+		})
+	}
+
+	t.Run("text without BEGIN and END markers is returned unchanged", func(t *testing.T) {
+		for _, raw := range []string{
+			`{"path": "C:\\new\\file", "note": "a\nb"}`,
+			`"-----BEGIN CERTIFICATE-----\nAAAA"`,
+		} {
+			assert.Equal(t, raw, string(unwrapEmbeddedPEM([]byte(raw))))
+			assert.Empty(t, parsePEMToBlocks([]byte(raw)))
+		}
+	})
 }

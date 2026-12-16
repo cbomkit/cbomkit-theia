@@ -25,6 +25,7 @@ import (
 	"encoding/pem"
 	goerrors "errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -440,8 +441,10 @@ func parsePEMToBlocksWithTypes(raw []byte) map[*pem.Block]BlockType {
 	return blocksWithType
 }
 
+// parsePEMToBlocks decodes the PEM blocks in raw, including PEM embedded in YAML or JSON (see
+// unwrapEmbeddedPEM).
 func parsePEMToBlocks(raw []byte) []*pem.Block {
-	rest := raw
+	rest := unwrapEmbeddedPEM(raw)
 	var blocks []*pem.Block
 	for len(rest) != 0 {
 		var newBlock *pem.Block
@@ -453,4 +456,40 @@ func parsePEMToBlocks(raw []byte) []*pem.Block {
 		}
 	}
 	return blocks
+}
+
+var (
+	pemBeginPrefix = []byte("-----BEGIN ")
+	pemEndPrefix   = []byte("-----END ")
+	pemBeginMarker = regexp.MustCompile(`-----BEGIN [^\n]*?-----`)
+	pemEndMarker   = regexp.MustCompile(`-----END [^\n]*?-----`)
+	lineIndent     = regexp.MustCompile(`(?m)^[ \t]+`)
+	// JSON and YAML escapes that can occur in PEM. System.Text.Json writes + as \u002B.
+	pemEscapes = strings.NewReplacer(
+		`\r\n`, "\n", `\n`, "\n",
+		`\/`, "/", `\u002F`, "/", `\u002f`, "/",
+		`\u002B`, "+", `\u002b`, "+",
+	)
+)
+
+// unwrapEmbeddedPEM lays out the PEM blocks in raw the way encoding/pem expects them. That needs
+// each BEGIN and END marker to start a line and to end it, which PEM embedded in other text often
+// does not do:
+//   - in a YAML block scalar, such as a Kubernetes Secret's stringData, every line is indented;
+//   - in a JSON or YAML quoted string, line breaks are escaped as \n, and a quote stands before
+//     the BEGIN marker and after the END marker.
+//
+// It unescapes \n, \r\n, \/ and the \u escapes of + and / in the whole text, starts a new line
+// before each BEGIN marker and after each END marker, and removes the indentation of every line.
+// Unescaping outside quoted strings as well is safe because encoding/pem still checks the markers
+// and the base64 of every block. PEM written flush left decodes as before. Text without both a
+// "-----BEGIN " and an "-----END " marker is returned unchanged.
+func unwrapEmbeddedPEM(raw []byte) []byte {
+	if !bytes.Contains(raw, pemBeginPrefix) || !bytes.Contains(raw, pemEndPrefix) {
+		return raw
+	}
+	text := []byte(pemEscapes.Replace(string(raw)))
+	text = pemBeginMarker.ReplaceAll(text, []byte("\n${0}"))
+	text = pemEndMarker.ReplaceAll(text, []byte("${0}\n"))
+	return lineIndent.ReplaceAll(text, nil)
 }

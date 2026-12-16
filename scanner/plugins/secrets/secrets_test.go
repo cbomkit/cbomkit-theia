@@ -23,6 +23,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"os"
@@ -384,4 +385,23 @@ func TestPublicKeyFileFallback(t *testing.T) {
 		require.Len(t, got, 1)
 		assert.Equal(t, "ECDSA", got[0].Name)
 	})
+}
+
+// Private keys are described, not recorded as generic secrets, when their PEM is indented in a
+// YAML block scalar, as in a Kubernetes Secret's stringData, or escaped in a JSON string (#291).
+func TestIssue291_EmbeddedPEMPrivateKeys(t *testing.T) {
+	keys := syntheticKeys(t)
+	secretHead := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-tls\ntype: kubernetes.io/tls\nstringData:\n  tls.key: |\n"
+	indented := "    " + strings.ReplaceAll(strings.TrimSuffix(keys.ecPrivate, "\n"), "\n", "\n    ") + "\n"
+	asJSON, err := json.Marshal(map[string]string{"pem": keys.rsaPrivate})
+	require.NoError(t, err)
+
+	got := describeAll(scanFiles(t, map[string]string{
+		"secret.yaml": secretHead + indented,
+		"config.json": string(asJSON),
+	}))
+	assert.Equal(t, []string{
+		fmt.Sprintf("ECDSA/private-key@secret.yaml:%d", strings.Count(secretHead, "\n")),
+		"RSA-2048/private-key@config.json:0",
+	}, got)
 }
