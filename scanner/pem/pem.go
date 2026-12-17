@@ -55,6 +55,8 @@ type BlockType string
 
 const (
 	BlockTypeCertificate         BlockType = "CERTIFICATE"
+	BlockTypeX509Certificate     BlockType = "X509 CERTIFICATE"
+	BlockTypeTrustedCertificate  BlockType = "TRUSTED CERTIFICATE"
 	BlockTypePrivateKey          BlockType = "PRIVATE KEY"
 	BlockTypeEncryptedPrivateKey BlockType = "ENCRYPTED PRIVATE KEY"
 	BlockTypePublicKey           BlockType = "PUBLIC KEY"

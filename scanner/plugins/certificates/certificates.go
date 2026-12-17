@@ -17,6 +17,8 @@
 package certificates
 
 import (
+	"encoding/asn1"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -149,7 +151,11 @@ func parsePEMCertificatesFromPath(raw []byte, path string) []cryptography.Certif
 	// Select certificate blocks even when the file also contains other PEM data.
 	blocks := pemlib.ParsePEMToBlocksWithTypeFilter(raw, pemlib.Filter{
 		FilterType: pemlib.TypeAllowlist,
-		List:       []pemlib.BlockType{pemlib.BlockTypeCertificate},
+		List: []pemlib.BlockType{
+			pemlib.BlockTypeCertificate,
+			pemlib.BlockTypeX509Certificate,
+			pemlib.BlockTypeTrustedCertificate,
+		},
 	})
 	if len(blocks) == 0 {
 		return nil
@@ -157,8 +163,13 @@ func parsePEMCertificatesFromPath(raw []byte, path string) []cryptography.Certif
 
 	// Keep certificates from each readable block and warn about rejected blocks.
 	certs := make([]cryptography.Certificate, 0, len(blocks))
-	for block := range blocks {
-		moreCerts, err := parseDERCertificatesFromPath(block.Bytes, path)
+	for block, blockType := range blocks {
+		der, err := certificateDER(block.Bytes, blockType)
+		if err != nil {
+			log.WithField("path", path).WithError(err).Warn("Skipping PEM certificate block")
+			continue
+		}
+		moreCerts, err := parseDERCertificatesFromPath(der, path)
 		if err != nil {
 			log.WithField("path", path).WithError(err).Warn("Skipping PEM certificate block")
 			continue
@@ -169,13 +180,34 @@ func parsePEMCertificatesFromPath(raw []byte, path string) []cryptography.Certif
 	return certs
 }
 
+// certificateDER returns the certificate held in a PEM block of the given type.
+// OpenSSL's trusted certificate form appends the trust settings (X509_AUX) to the certificate,
+// so only the first DER element of such a block is the certificate.
+func certificateDER(der []byte, blockType pemlib.BlockType) ([]byte, error) {
+	if blockType != pemlib.BlockTypeTrustedCertificate {
+		return der, nil
+	}
+	var certificate asn1.RawValue
+	if _, err := asn1.Unmarshal(der, &certificate); err != nil {
+		return nil, fmt.Errorf("trusted certificate: %w", err)
+	}
+	return certificate.FullBytes, nil
+}
+
 // parseX509CertFromPath reads certificates in PEM or binary DER format.
 func parseX509CertFromPath(raw []byte, path string) ([]cryptography.Certificate, error) {
-	// Try binary DER only when the file has no PEM certificate blocks.
 	if certs := parsePEMCertificatesFromPath(raw, path); certs != nil {
 		return certs, nil
 	}
 
+	// A PEM file without certificate blocks holds something else, such as a key or a request.
+	otherBlocks := pemlib.ParsePEMToBlocksWithTypeFilter(raw, pemlib.Filter{FilterType: pemlib.TypeBlocklist})
+	if len(otherBlocks) > 0 {
+		log.WithField("path", path).Debug("No certificate blocks in PEM file")
+		return nil, nil
+	}
+
+	// Try binary DER only when the file has no PEM blocks.
 	return parseDERCertificatesFromPath(raw, path)
 }
 
