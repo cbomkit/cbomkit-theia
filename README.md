@@ -3,9 +3,16 @@
 [![Build](https://github.com/cbomkit/cbomkit-theia/actions/workflows/build.yml/badge.svg)](https://github.com/cbomkit/cbomkit-theia/actions/workflows/build.yml)
 [![Apache License 2.0](https://img.shields.io/github/license/cbomkit/cbomkit-theia)](LICENSE)
 
+> [!IMPORTANT]
+> **Development is moving to the [unified CBOMkit CLI](https://github.com/cbomkit/cbomkit/tree/3.x).** Please [open new issues in `cbomkit/cbomkit`](https://github.com/cbomkit/cbomkit/issues/new) and target its `3.x` branch for [new pull requests](https://github.com/cbomkit/cbomkit/blob/3.x/CONTRIBUTING.md).
+>
+> The `cbomkit` command brings source code, directory, and container image scans together. All three use the same [cryptographic asset model and mapper](https://github.com/cbomkit/sonar-cryptography/tree/2.0.0/mapper) from Sonar Cryptography and the same CycloneDX writer. This keeps algorithm names and relationships consistent across reports and lets us fix mapping issues in one place.
+>
+> [Try the CLI beta](https://github.com/cbomkit/cbomkit/tree/3.x#installation) or see the [Theia migration guide](https://github.com/cbomkit/cbomkit/blob/3.x/docs/migration.md#from-cbomkit-theia). If you rely on `--bom` or `java.security` checks, keep using Theia for those workflows during the beta.
+
 CBOMkit-theia scans local directories and container images for cryptographic assets. It creates or enriches a Cryptography Bill of Materials (CBOM) in CycloneDX JSON. [About CycloneDX CBOMs](https://cyclonedx.org/capabilities/cbom/)
 
-Theia is part of the CBOMkit toolset. For source code analysis, start with the Sonar Cryptography Plugin and pass its CBOM to Theia. [CBOMkit](https://github.com/cbomkit/cbomkit) · [Sonar Cryptography Plugin](https://github.com/cbomkit/sonar-cryptography)
+To enrich a source code CBOM from the [Sonar Cryptography Plugin](https://github.com/cbomkit/sonar-cryptography), pass it to Theia with [`--bom`](#enrich-an-existing-cbom).
 
 ## Features
 
@@ -144,9 +151,9 @@ To add a detector, implement the `Plugin` interface and register the constructor
 
 ## Contributing
 
-See the [contribution guidelines](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md).
+For new work, check the [CLI issues in `cbomkit/cbomkit`](https://github.com/cbomkit/cbomkit/issues?q=is%3Aissue+is%3Aopen+label%3A3.x) and follow the [CBOMkit contribution guidelines](https://github.com/cbomkit/cbomkit/blob/3.x/CONTRIBUTING.md). Please target `3.x` when opening a pull request.
 
-Report bugs and request features through [GitHub Issues](https://github.com/cbomkit/cbomkit-theia/issues). Ask questions in [GitHub Discussions](https://github.com/cbomkit/cbomkit-theia/discussions).
+For changes specific to Theia, see the [Theia contribution guidelines](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Security
 
