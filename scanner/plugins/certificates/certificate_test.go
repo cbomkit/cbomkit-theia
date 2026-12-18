@@ -25,11 +25,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -972,4 +974,51 @@ func TestUnrecognizedAlgorithmCertificates(t *testing.T) {
 			assert.True(t, foundCertificate)
 		})
 	}
+}
+
+// Certificates are found as PEM embedded in YAML and JSON, as Kubernetes manifests and application
+// configuration hold them (#291).
+func TestIssue291_EmbeddedPEMCertificates(t *testing.T) {
+	// Build a self-signed certificate to embed.
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(291),
+		Subject:      pkix.Name{CommonName: "embedded.example.test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, priv.Public(), priv)
+	require.NoError(t, err)
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+
+	indented := "    " + strings.ReplaceAll(strings.TrimSuffix(certPEM, "\n"), "\n", "\n    ") + "\n"
+	asJSON := func(value string) string {
+		encoded, err := json.Marshal(map[string]string{"certificate": value})
+		require.NoError(t, err)
+		return string(encoded)
+	}
+	files := map[string]string{
+		"configmap.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: trust\ndata:\n  ca.crt: |\n" + indented,
+		"app.json":       asJSON(certPEM),
+		"compact.json":   asJSON(strings.TrimSuffix(certPEM, "\n")),
+	}
+
+	dir := t.TempDir()
+	for name, content := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+	}
+	bom := cdx.NewBOM()
+	require.NoError(t, (&Plugin{}).UpdateBOM17(filesystem.NewPlainFilesystem(dir), bom))
+
+	// Expect one certificate from each file, named after the subject.
+	var locations []string
+	require.NotNil(t, bom.Components)
+	for _, component := range *bom.Components {
+		if component.CryptoProperties != nil && component.CryptoProperties.AssetType == cdx.CryptoAssetTypeCertificate {
+			assert.Equal(t, "embedded.example.test", component.Name)
+			locations = append(locations, (*component.Evidence.Occurrences)[0].Location)
+		}
+	}
+	assert.ElementsMatch(t, []string{"app.json", "compact.json", "configmap.yaml"}, locations)
 }
