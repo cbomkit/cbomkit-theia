@@ -676,6 +676,118 @@ func TestIssue256_PKCS7BundleKeepsReadableCertificates(t *testing.T) {
 	}
 }
 
+// Certificates under the PEM labels TRUSTED CERTIFICATE and X509 CERTIFICATE are inventoried, and a
+// certificate file that holds other PEM data is passed over without a warning (#292).
+func TestIssue292_CertificatePEMLabels(t *testing.T) {
+	// Build a self-signed certificate and OpenSSL's trust settings (X509_AUX) for serverAuth,
+	// the bytes that "openssl x509 -trustout -addtrust serverAuth" appends to the certificate.
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(292),
+		Subject:      pkix.Name{CommonName: "labels.example.test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, priv.Public(), priv)
+	require.NoError(t, err)
+	trustSettings, err := asn1.Marshal(struct{ Trust []asn1.ObjectIdentifier }{
+		Trust: []asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 1}},
+	})
+	require.NoError(t, err)
+	trustedDER := append(append([]byte{}, der...), trustSettings...)
+	// Fuller settings, as "openssl x509 -trustout -addtrust serverAuth -addtrust clientAuth
+	// -addreject emailProtection -setalias" writes them: trusted and rejected purposes and an alias.
+	fullSettings, err := asn1.Marshal(struct {
+		Trust  []asn1.ObjectIdentifier
+		Reject []asn1.ObjectIdentifier `asn1:"tag:0"`
+		Alias  string                  `asn1:"utf8"`
+	}{
+		Trust:  []asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 1}, {1, 3, 6, 1, 5, 5, 7, 3, 2}},
+		Reject: []asn1.ObjectIdentifier{{1, 3, 6, 1, 5, 5, 7, 3, 4}},
+		Alias:  "Labels Example Root",
+	})
+	require.NoError(t, err)
+	fullyTrustedDER := append(append([]byte{}, der...), fullSettings...)
+	_, parseErr := x509.ParseCertificates(trustedDER)
+	require.Error(t, parseErr, "crypto/x509 rejects the trusted form as it stands")
+	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	require.NoError(t, err)
+
+	block := func(label string, bytes []byte) []byte {
+		return pem.EncodeToMemory(&pem.Block{Type: label, Bytes: bytes})
+	}
+	plain := block("CERTIFICATE", der)
+	trusted := block("TRUSTED CERTIFICATE", trustedDER)
+	legacy := block("X509 CERTIFICATE", der)
+
+	// Capture warnings while preserving the logger and environment for other tests.
+	t.Setenv("GODEBUG", os.Getenv("GODEBUG"))
+	logger := log.StandardLogger()
+	previousHooks := logger.ReplaceHooks(make(log.LevelHooks))
+	t.Cleanup(func() { logger.ReplaceHooks(previousHooks) })
+	hook := test.NewGlobal()
+
+	for _, testCase := range []struct {
+		path             string
+		content          []byte
+		wantCertificates int
+		wantWarning      string
+	}{
+		// The two labels, in a certificate file and in a file the plugin only searches for blocks.
+		{"trusted.crt", trusted, 1, ""},
+		{"trusted-roots", trusted, 1, ""},
+		{"trusted-without-settings.pem", block("TRUSTED CERTIFICATE", der), 1, ""},
+		{"trusted-full-settings.crt", block("TRUSTED CERTIFICATE", fullyTrustedDER), 1, ""},
+		{"key-and-trusted.pem", bytes.Join([][]byte{block("PRIVATE KEY", keyDER), trusted}, nil), 1, ""},
+		{"legacy.pem", legacy, 1, ""},
+		{"legacy-roots", legacy, 1, ""},
+		{"all-labels.crt", bytes.Join([][]byte{plain, trusted, legacy}, nil), 3, ""},
+		{"trusted-truncated.pem", block("TRUSTED CERTIFICATE", der[:len(der)-1]), 0, "Skipping PEM certificate block"},
+		// A certificate file without certificate blocks is not a failed certificate.
+		{"key-only.pem", block("PRIVATE KEY", keyDER), 0, ""},
+		{"request-only.crt", block("CERTIFICATE REQUEST", []byte{0x30, 0x00}), 0, ""},
+		// Binary DER and unreadable files behave as before.
+		{"binary.crt", der, 1, ""},
+		{"unreadable.crt", []byte("not a certificate"), 0, "Skipping certificate file"},
+	} {
+		t.Run(testCase.path, func(t *testing.T) {
+			// Scan the file on its own so the BOM can only contain certificates from it.
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, testCase.path), testCase.content, 0o600))
+			hook.Reset()
+			bom := cdx.NewBOM()
+			require.NoError(t, (&Plugin{}).UpdateBOM17(filesystem.NewPlainFilesystem(dir), bom))
+
+			// Each certificate is the one that was written, attributed to the file.
+			certificates := 0
+			if bom.Components != nil {
+				for _, component := range *bom.Components {
+					if component.CryptoProperties != nil && component.CryptoProperties.AssetType == cdx.CryptoAssetTypeCertificate {
+						assert.Equal(t, "labels.example.test", component.Name)
+						assert.Equal(t, testCase.path, (*component.Evidence.Occurrences)[0].Location)
+						certificates++
+					}
+				}
+			}
+			assert.Equal(t, testCase.wantCertificates, certificates)
+
+			var warnings []string
+			for _, entry := range hook.AllEntries() {
+				if entry.Level == log.WarnLevel {
+					assert.Equal(t, testCase.path, entry.Data["path"])
+					warnings = append(warnings, entry.Message)
+				}
+			}
+			if testCase.wantWarning == "" {
+				assert.Empty(t, warnings)
+			} else {
+				assert.Equal(t, []string{testCase.wantWarning}, warnings)
+			}
+		})
+	}
+}
+
 func TestIssue227_MalformedMLDSACertificates(t *testing.T) {
 	block := readCertificateDER(t, "../../../testdata/mldsa_certificate/dir/mldsa44.pem")
 
