@@ -17,6 +17,7 @@
 package x509
 
 import (
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -96,6 +97,7 @@ func describeCertificate(cert *x509.Certificate, path string) (cryptography.Cert
 		Signature:    signature,
 		KeyAlgorithm: keyAlgorithm,
 		PublicKey:    *publicKey,
+		Checksum:     sha256.Sum256(cert.Raw),
 	}, nil
 }
 
@@ -156,7 +158,6 @@ func publicKeyAlgorithm(cert *x509.Certificate) (cryptography.Algorithm, error) 
 				keyUsage&x509.KeyUsageCertSign > 0) &&
 			(keyUsage&x509.KeyUsageKeyEncipherment == 0) {
 			return signingPrimitive("RSA"), nil
-
 		}
 		return rsaEncryptionAlgorithm(), nil
 	case x509.DSA:

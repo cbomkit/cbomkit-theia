@@ -26,17 +26,20 @@ import (
 
 	"github.com/cbomkit/cbomkit-theia/provider/cyclonedx"
 	"github.com/cbomkit/cbomkit-theia/scanner"
+	"github.com/cbomkit/cbomkit-theia/scanner/plugins/certificates"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
 
-var cfgFile string
-var bomFilePath string
-var activatedPlugins []string
-var ignorePatterns []string
-var logLevel string
+var (
+	cfgFile          string
+	bomFilePath      string
+	activatedPlugins []string
+	ignorePatterns   []string
+	logLevel         string
+)
 
 // rootCmd represents the base command when called without any subcommands
 var rootCmd = &cobra.Command{
@@ -134,6 +137,9 @@ func init() {
 		PersistentFlags().
 		StringSliceVar(&ignorePatterns, "ignore", []string{}, "file path patterns to ignore during scanning (glob syntax, e.g. 'testdata/,*.tmp')")
 
+	// add OS trust store scan flag
+	rootCmd.PersistentFlags().Bool("exclude-os-trust-store", false, "skip the CA certificates of the base OS image's trust store (/etc/ssl/certs, /usr/share/ca-certificates, etc.). Note: CAs added to /usr/local/share/ca-certificates are NOT ignored")
+
 	// add log level flag
 	rootCmd.
 		PersistentFlags().
@@ -174,8 +180,9 @@ func requestedBOMVersion(cmd *cobra.Command) (cyclonedx.BOMVersion, error) {
 // and viper.WriteConfig would save its value into the config file.
 func bindPersistentFlags() error {
 	for key, flag := range map[string]string{
-		"plugins":   "plugins",
-		"log_level": "log-level",
+		"plugins":                            "plugins",
+		"log_level":                          "log-level",
+		certificates.ExcludesOsTrustStoreKey: "exclude-os-trust-store",
 	} {
 		if err := viper.BindPFlag(key, rootCmd.PersistentFlags().Lookup(flag)); err != nil {
 			return err
@@ -184,8 +191,10 @@ func bindPersistentFlags() error {
 	return nil
 }
 
-const configName = "config"
-const configType = "yaml"
+const (
+	configName = "config"
+	configType = "yaml"
+)
 
 // initConfig loads the stored configuration and applies runtime settings.
 func initConfig() {
@@ -208,10 +217,11 @@ func initConfig() {
 	// Share the built-in defaults between runtime lookup and first-run creation.
 	allPlugins := scanner.GetAllPluginNames()
 	defaults := map[string]any{
-		"docker_host": "unix:///var/run/docker.sock",
-		"plugins":     allPlugins,
-		"ignore":      []string{},
-		"log_level":   "info",
+		"docker_host":                        "unix:///var/run/docker.sock",
+		"plugins":                            allPlugins,
+		"ignore":                             []string{},
+		"log_level":                          "info",
+		certificates.ExcludesOsTrustStoreKey: false,
 	}
 	for key, value := range defaults {
 		viper.SetDefault(key, value)
@@ -249,7 +259,7 @@ func writeDefaultConfig(configDir string, defaults map[string]any) error {
 	// Resolve the target and create the directory for the managed config.
 	target := cfgFile
 	if target == "" {
-		if err := os.MkdirAll(configDir, 0755); err != nil {
+		if err := os.MkdirAll(configDir, 0o755); err != nil {
 			return err
 		}
 		target = filepath.Join(configDir, configName+"."+configType)
