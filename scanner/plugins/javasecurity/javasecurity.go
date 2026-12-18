@@ -18,6 +18,7 @@ package javasecurity
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -146,12 +147,21 @@ func (plugin *Plugin) selectJavaSecurityFile(javaSecurityFiles []JavaSecurity, d
 		return plugin.chooseFirstConfiguration(javaSecurityFiles)
 	}
 	for _, file := range javaSecurityFiles {
-		if strings.HasPrefix(file.path, jdkPath) {
+		if isWithinDirectory(file.path, jdkPath) {
 			log.WithField("path", file.path).Info("Select java.security file")
 			return &file
 		}
 	}
 	return plugin.chooseFirstConfiguration(javaSecurityFiles)
+}
+
+// isWithinDirectory reports whether p is dir or lies below it, comparing whole path elements
+// so "/opt/java" doesn't match "/opt/java-old". Image paths always use "/", so this uses
+// the path package rather than filepath, which would use "\\" on Windows.
+func isWithinDirectory(p string, dir string) bool {
+	p = path.Clean(p)
+	dir = path.Clean(dir)
+	return p == dir || strings.HasPrefix(p, dir+"/")
 }
 
 // Choose the first one
@@ -198,15 +208,18 @@ func getJDKPath(dockerConfig v1.Config) (value string, ok bool) {
 
 func getJDKPathFromEnvironmentVariables(envVariables []string) (value string, ok bool) {
 	for _, env := range envVariables {
-		keyAndValue := strings.Split(env, "=")
-		key := keyAndValue[0]
-		value := keyAndValue[1]
+		// Only the first "=" separates the key. The value may contain more of them.
+		key, value, found := strings.Cut(env, "=")
+		if !found || value == "" {
+			continue
+		}
 
 		switch key {
 		case "JAVA_HOME", "JDK_HOME":
 			return value, true
 		case "JRE_HOME":
-			return filepath.Dir(value), true
+			// Clean first, so a trailing slash doesn't leave Dir at the jre directory
+			return path.Dir(path.Clean(value)), true
 		default:
 			continue
 		}
@@ -247,12 +260,18 @@ func New(p properties.Properties, path string) JavaSecurity {
 
 func (javaSecurity *JavaSecurity) analyse(fs filesystem.Filesystem) error {
 	// environment
-	additionalSecurityProperties, overridden, err := javaSecurity.checkForEnvironmentConfigurations(fs)
+	additionalSecurityProperties, replace, err := javaSecurity.checkForEnvironmentConfigurations(fs)
 	if err != nil {
 		return err
 	}
-	if overridden && additionalSecurityProperties != nil {
-		javaSecurity.properties.Merge(additionalSecurityProperties)
+	if additionalSecurityProperties != nil {
+		if replace {
+			// "-Djava.security.properties==file": the extra file replaces java.security.
+			javaSecurity.properties = *additionalSecurityProperties
+		} else {
+			// "-Djava.security.properties=file": the extra file is merged, its keys win.
+			javaSecurity.properties.Merge(additionalSecurityProperties)
+		}
 	}
 	// Load the TLS policy after applying security property overrides.
 	javaSecurity.tlsDisabledAlgorithms = javaSecurity.extractTLSRules()
@@ -324,7 +343,8 @@ func (javaSecurity *JavaSecurity) updateComponent(component *cdx.Component, comp
 	return nil
 }
 
-// Tries to get a config from the fs and checks the Config for potentially relevant information
+// Tries to get a config from the fs and checks the Config for potentially relevant information.
+// Returns the additional properties, if any, and whether they replace java.security instead of being merged into it.
 func (javaSecurity *JavaSecurity) checkForEnvironmentConfigurations(fs filesystem.Filesystem) (*properties.Properties, bool, error) {
 	log.WithField("filesystem", fs.GetIdentifier()).Debug("Checking filesystem configuration for additional java.security properties")
 
@@ -333,55 +353,90 @@ func (javaSecurity *JavaSecurity) checkForEnvironmentConfigurations(fs filesyste
 		log.WithField("filesystem", fs.GetIdentifier()).Debug("Filesystem did not provide a configuration")
 		return nil, false, nil
 	}
-	additionalSecurityProperties, overridden, err := javaSecurity.checkForAdditionalSecurityFilesInDockerConfig(configuration, fs)
-	return additionalSecurityProperties, overridden, err
+	return javaSecurity.checkForAdditionalSecurityFilesInDockerConfig(configuration, fs)
 }
 
-// Searches the image config for potentially relevant CMD parameters and potentially adds new properties
+// Searches the image config for the java.security.properties system property and loads the file it names.
+// Returns the additional properties, if any, and whether they replace java.security instead of being merged into it.
 func (javaSecurity *JavaSecurity) checkForAdditionalSecurityFilesInDockerConfig(config v1.Config, fs filesystem.Filesystem) (*properties.Properties, bool, error) {
 	// We have to check if adding additional security files via CMD is even allowed via the java.security file (security.overridePropertiesFile property)
 	overridePropertiesFile := javaSecurity.properties.GetBool("security.overridePropertiesFile", true)
 	if !overridePropertiesFile {
+		// The JVM then ignores -Djava.security.properties entirely.
 		log.WithField("filesystem", fs.GetIdentifier()).Debug("java.security file properties don't allow additional security files. Stopping searching directly")
 		return nil, false, nil
 	}
 
-	const securityCmdArgument = "-Djava.security.properties="
-	// check for additional files added via CMD
-	for _, command := range append(config.Cmd, config.Entrypoint...) {
-		value, overridden, ok := extractFlagValue(command, securityCmdArgument)
-		if !ok {
-			continue
-		}
-		log.WithField("command", command).Debug("Found command that specifies new properties")
-		readCloser, err := fs.Open(value)
-		if err != nil {
-			log.WithField("file", value).Warn("Failed to read file specified via a command flag in the image configuration (e.g. Dockerfile); the image or image config is probably malformed; continuing without")
-			continue
-		}
-		content, err := filesystem.ReadAllAndClose(readCloser)
-		if err != nil {
-			log.WithField("file", value).Warn("Failed to read file specified via a command flag in the image configuration (e.g. Dockerfile); the image or image config is probably malformed; continuing without")
-			continue
-		}
-		additionalSecurityProperties, err := properties.LoadString(string(content))
-		return additionalSecurityProperties, overridden, err
+	// The JVM only uses the last value, so an unusable last value does not fall back to an earlier one.
+	value := securityPropertiesValue(config)
+	if value == "" {
+		// Not set, or set to nothing, java.security applies as is.
+		return nil, false, nil
 	}
-	return nil, false, nil
+	// A leading "=" (like "-Djava.security.properties==file" -> =file) means replace instead of merge.
+	value, replace := strings.CutPrefix(value, "=")
+	log.WithFields(log.Fields{"value": value, "replace": replace}).Debug("Found java.security.properties in the image configuration")
+
+	content, err := readImageFile(fs, value, config.WorkingDir)
+	if err != nil {
+		// For example, the file is mounted only when the container runs.
+		log.WithError(err).WithField("value", value).Warn("Failed to read file specified via java.security.properties. Continuing without")
+		return nil, false, nil
+	}
+	// A file that is read but cannot be parsed is returned as an error, which stops the analysis.
+	additionalSecurityProperties, err := properties.LoadString(string(content))
+	return additionalSecurityProperties, replace, err
 }
 
-// Tries to extract the value of a flag in command;
-// returns ok if found; returns overwrite if double equals signs were used (==)
-func extractFlagValue(command string, flag string) (string, bool, bool) {
-	split := strings.Split(command, flag)
-	if len(split) != 2 {
-		return "", false, false
+// readImageFile reads the file a java.security.properties value names.
+// Like the JVM, it resolves a relative path against the working directory.
+func readImageFile(fs filesystem.Filesystem, name string, workingDir string) ([]byte, error) {
+	if name == "" {
+		return nil, fmt.Errorf("no file name given")
 	}
-	split = strings.Fields(split[1])
-	value := split[0]
-	if strings.HasPrefix(value, "=") {
-		value = value[1:]
-		return value, true, true
+	if !path.IsAbs(name) {
+		name = path.Join(workingDir, name)
 	}
-	return value, false, true
+	readCloser, err := fs.Open(path.Join("/", name))
+	if err != nil {
+		return nil, err
+	}
+	return filesystem.ReadAllAndClose(readCloser)
+}
+
+// securityPropertiesValue returns the value the JVM would see for java.security.properties.
+// HotSpot reads options from JAVA_TOOL_OPTIONS, then the command line, then _JAVA_OPTIONS.
+// The launcher puts JDK_JAVA_OPTIONS in front of the other command line arguments.
+// If the property is set more than once, the last value wins. Returns "" if not set.
+func securityPropertiesValue(config v1.Config) string {
+	options := environmentOptions(config.Env, "JAVA_TOOL_OPTIONS")
+	options = append(options, environmentOptions(config.Env, "JDK_JAVA_OPTIONS")...)
+	// Entrypoint comes before Cmd. Each element is split on whitespace, so that
+	// shell commands (/bin/sh -c 'java -D... -jar app.jar') become separate arguments.
+	for _, elements := range [][]string{config.Entrypoint, config.Cmd} {
+		for _, element := range elements {
+			options = append(options, strings.Fields(element)...)
+		}
+	}
+	options = append(options, environmentOptions(config.Env, "_JAVA_OPTIONS")...)
+
+	var value string
+	for _, option := range options {
+		if v, found := strings.CutPrefix(option, "-Djava.security.properties="); found {
+			value = v
+		}
+	}
+	return value
+}
+
+// environmentOptions returns the options in the environment variable key.
+// A repeated key takes its last value, entries without "=" are skipped.
+func environmentOptions(env []string, key string) []string {
+	var value string
+	for _, entry := range env {
+		if k, v, found := strings.Cut(entry, "="); found && k == key {
+			value = v
+		}
+	}
+	return strings.Fields(value)
 }
