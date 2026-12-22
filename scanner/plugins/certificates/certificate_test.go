@@ -1134,3 +1134,80 @@ func TestIssue291_EmbeddedPEMCertificates(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"app.json", "compact.json", "configmap.yaml"}, locations)
 }
+
+func TestIssue286_BasicConstraints(t *testing.T) {
+	// Write one certificate per shape of the extension, all signed by the same synthetic key.
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	for name, change := range map[string]func(*x509.Certificate){
+		"Root": func(c *x509.Certificate) { c.BasicConstraintsValid, c.IsCA = true, true },
+		"Intermediate": func(c *x509.Certificate) {
+			c.BasicConstraintsValid, c.IsCA, c.MaxPathLen, c.MaxPathLenZero = true, true, 0, true
+		},
+		"Deep":     func(c *x509.Certificate) { c.BasicConstraintsValid, c.IsCA, c.MaxPathLen = true, true, 2 },
+		"Leaf":     func(c *x509.Certificate) { c.BasicConstraintsValid = true },
+		"Unstated": func(*x509.Certificate) {},
+	} {
+		certificate := &x509.Certificate{
+			SerialNumber: big.NewInt(1),
+			Subject:      pkix.Name{CommonName: name},
+			NotBefore:    time.Unix(0, 0),
+			NotAfter:     time.Unix(86400, 0),
+			MaxPathLen:   -1,
+		}
+		change(certificate)
+		der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, publicKey, privateKey)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name+".der"), der, 0o600))
+	}
+
+	// Collect the extension value written for each certificate, by subject.
+	plugin := &Plugin{}
+	extensions := func(t *testing.T, version cyclonedx.BOMVersion, update func(filesystem.Filesystem, *cdx.BOM) error) map[string]string {
+		bom, err := cyclonedx.NewBOMWithMetadata(version)
+		require.NoError(t, err)
+		require.NoError(t, update(filesystem.NewPlainFilesystem(dir), bom))
+		var output bytes.Buffer
+		require.NoError(t, cyclonedx.WriteBOM(bom, &output))
+
+		var written struct {
+			Components []struct {
+				Name             string `json:"name"`
+				CryptoProperties struct {
+					AssetType             string `json:"assetType"`
+					CertificateProperties struct {
+						CertificateExtensions []struct {
+							Name  string `json:"commonExtensionName"`
+							Value string `json:"commonExtensionValue"`
+						} `json:"certificateExtensions"`
+					} `json:"certificateProperties"`
+				} `json:"cryptoProperties"`
+			} `json:"components"`
+		}
+		require.NoError(t, json.Unmarshal(output.Bytes(), &written))
+		values := make(map[string]string)
+		for _, component := range written.Components {
+			if component.CryptoProperties.AssetType != "certificate" {
+				continue
+			}
+			for _, extension := range component.CryptoProperties.CertificateProperties.CertificateExtensions {
+				require.Equal(t, "basicConstraints", extension.Name)
+				values[component.Name] = extension.Value
+			}
+		}
+		return values
+	}
+
+	t.Run("1.7 records the extension where the certificate has it", func(t *testing.T) {
+		require.Equal(t, map[string]string{
+			"Root":         "CA:TRUE",
+			"Intermediate": "CA:TRUE, pathlen:0",
+			"Deep":         "CA:TRUE, pathlen:2",
+			"Leaf":         "CA:FALSE",
+		}, extensions(t, cyclonedx.BOMVersion17, plugin.UpdateBOM17))
+	})
+	t.Run("1.6 has no field for it", func(t *testing.T) {
+		require.Empty(t, extensions(t, cyclonedx.BOMVersion16, plugin.UpdateBOM16))
+	})
+}

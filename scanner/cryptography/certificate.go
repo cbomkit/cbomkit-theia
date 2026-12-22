@@ -29,4 +29,13 @@ type Certificate struct {
 	Signature    Algorithm
 	KeyAlgorithm Algorithm
 	PublicKey    Key
+	// BasicConstraints is nil when the certificate does not carry the extension.
+	BasicConstraints *BasicConstraints
+}
+
+// BasicConstraints holds the X.509 basicConstraints extension of a certificate.
+type BasicConstraints struct {
+	IsCA bool
+	// PathLen is nil when the extension sets no path length.
+	PathLen *int
 }

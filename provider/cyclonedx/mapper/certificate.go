@@ -18,6 +18,7 @@ package mapper
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,6 +70,9 @@ func (m Mapper) Certificate(finding cryptography.Certificate) ([]cdx.Component, 
 		}
 		related = append(related, cdx.RelatedCryptographicAsset{Type: "publicKey", Ref: publicKey.BOMRef})
 		certificate.RelatedCryptographicAssets = &related
+		if extensions := certificateExtensions(finding); len(extensions) > 0 {
+			certificate.CertificateExtensions = &extensions
+		}
 		material.RelatedCryptographicAssets = &[]cdx.RelatedCryptographicAsset{{Type: "algorithm", Ref: keyAlgorithm.BOMRef}}
 	}
 
@@ -84,6 +88,30 @@ func (m Mapper) Certificate(finding cryptography.Certificate) ([]cdx.Component, 
 		Evidence: evidence,
 	})
 	return components, dependencies
+}
+
+// certificateExtensions lists the extensions CycloneDX 1.7 has a common name for.
+func certificateExtensions(finding cryptography.Certificate) []cdx.CertificateExtension {
+	var extensions []cdx.CertificateExtension
+	if constraints := finding.BasicConstraints; constraints != nil {
+		extensions = append(extensions, cdx.CertificateExtension{Common: &cdx.CommonCertificateExtension{
+			Name:  cdx.CertExtBasicConstraints,
+			Value: basicConstraintsText(*constraints),
+		}})
+	}
+	return extensions
+}
+
+// basicConstraintsText writes the extension as OpenSSL prints it, for example "CA:TRUE, pathlen:0".
+func basicConstraintsText(constraints cryptography.BasicConstraints) string {
+	text := "CA:FALSE"
+	if constraints.IsCA {
+		text = "CA:TRUE"
+	}
+	if constraints.PathLen != nil {
+		text += ", pathlen:" + strconv.Itoa(*constraints.PathLen)
+	}
+	return text
 }
 
 func (m Mapper) appendSignatureAlgorithm(algorithm cryptography.Algorithm, evidence *cdx.Evidence, components *[]cdx.Component, dependencies map[cdx.BOMReference][]string) cdx.BOMReference {

@@ -96,7 +96,23 @@ func describeCertificate(cert *x509.Certificate, path string) (cryptography.Cert
 		Signature:    signature,
 		KeyAlgorithm: keyAlgorithm,
 		PublicKey:    *publicKey,
+
+		BasicConstraints: basicConstraints(cert),
 	}, nil
+}
+
+// basicConstraints returns nil for a certificate without the extension, which is not the same as CA:FALSE.
+func basicConstraints(cert *x509.Certificate) *cryptography.BasicConstraints {
+	if !cert.BasicConstraintsValid {
+		return nil
+	}
+	constraints := &cryptography.BasicConstraints{IsCA: cert.IsCA}
+	// crypto/x509 reports an absent path length as -1, or as 0 with MaxPathLenZero unset.
+	if cert.MaxPathLen > 0 || (cert.MaxPathLen == 0 && cert.MaxPathLenZero) {
+		pathLen := cert.MaxPathLen
+		constraints.PathLen = &pathLen
+	}
+	return constraints
 }
 
 func commonNameOrDistinguishedName(name pkix.Name) string {
