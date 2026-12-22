@@ -18,7 +18,10 @@ package certificates
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -395,11 +398,144 @@ func TestCertificateRSAPSSSignatureParts(t *testing.T) {
 			assert.Equal(t, "MGF1", signature.PSS.MaskGenerationAlgorithm.Name)
 			assert.Equal(t, []cryptography.Algorithm{signature.Parts[1]}, signature.PSS.MaskGenerationAlgorithm.Parts)
 
-			// The subject key size is known independently of the signature parameters.
+			// The certificate is self-signed, so the key that signed it is its own key.
 			assert.Equal(t, 2048, certs[0].KeyAlgorithm.KeyLengthBits)
-			assert.Zero(t, signature.KeyLengthBits)
+			assert.Equal(t, 2048, signature.KeyLengthBits)
 		})
 	}
+}
+
+// issueCertificate creates a certificate for key, signed by signer under the issuer template.
+func issueCertificate(t *testing.T, name string, isCA bool, key crypto.Signer, issuer *x509.Certificate, signer crypto.Signer, scheme x509.SignatureAlgorithm) (*x509.Certificate, []byte) {
+	t.Helper()
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: name},
+		NotBefore:             time.Unix(0, 0),
+		NotAfter:              time.Unix(86400, 0),
+		IsCA:                  isCA,
+		BasicConstraintsValid: true,
+		SignatureAlgorithm:    scheme,
+	}
+	if issuer == nil {
+		issuer = template
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, issuer, key.Public(), signer)
+	require.NoError(t, err)
+	return template, der
+}
+
+func signatureOf(t *testing.T, der []byte) cryptography.Algorithm {
+	t.Helper()
+	certs, err := parseX509CertFromPath(der, "certificate.der")
+	require.NoError(t, err)
+	require.Len(t, certs, 1)
+	return certs[0].Signature
+}
+
+func TestIssue289_SelfSignedCertificateSignatureHasItsOwnKeyParameters(t *testing.T) {
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	rsa2048, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	t.Run("ECDSA", func(t *testing.T) {
+		// ecdsa-with-SHA256 on a P-384 key: the scheme alone does not name the curve.
+		_, der := issueCertificate(t, "Root", true, p384, nil, p384, x509.ECDSAWithSHA256)
+		signature := signatureOf(t, der)
+		assert.Equal(t, cryptography.CurveP384, signature.Curve)
+		assert.Equal(t, 384, signature.KeyLengthBits)
+	})
+
+	t.Run("RSA", func(t *testing.T) {
+		_, der := issueCertificate(t, "Root", true, rsa2048, nil, rsa2048, x509.SHA256WithRSA)
+		signature := signatureOf(t, der)
+		assert.Empty(t, signature.Curve)
+		assert.Equal(t, 2048, signature.KeyLengthBits)
+	})
+
+	t.Run("not a CA", func(t *testing.T) {
+		// A self-signed certificate without CA:TRUE is still signed by its own key.
+		_, der := issueCertificate(t, "Standalone", false, p384, nil, p384, x509.ECDSAWithSHA384)
+		signature := signatureOf(t, der)
+		assert.Equal(t, cryptography.CurveP384, signature.Curve)
+		assert.Equal(t, 384, signature.KeyLengthBits)
+	})
+}
+
+func TestIssue289_IssuedCertificateSignature(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+
+	t.Run("ECDSA issuer stays unknown", func(t *testing.T) {
+		// A P-384 leaf signed by a P-256 key must not be given its own curve.
+		issuer, _ := issueCertificate(t, "Intermediate", true, p256, nil, p256, x509.ECDSAWithSHA256)
+		_, der := issueCertificate(t, "leaf.example.test", false, p384, issuer, p256, x509.ECDSAWithSHA256)
+		signature := signatureOf(t, der)
+		assert.Empty(t, signature.Curve)
+		assert.Zero(t, signature.KeyLengthBits)
+	})
+
+	t.Run("same name, different key", func(t *testing.T) {
+		// Subject equal to issuer does not make a certificate self-signed.
+		issuer, _ := issueCertificate(t, "Example CA", true, p256, nil, p256, x509.ECDSAWithSHA256)
+		_, der := issueCertificate(t, "Example CA", true, p384, issuer, p256, x509.ECDSAWithSHA256)
+		signature := signatureOf(t, der)
+		assert.Empty(t, signature.Curve)
+		assert.Zero(t, signature.KeyLengthBits)
+	})
+
+	for _, test := range []struct {
+		name   string
+		bits   int
+		scheme x509.SignatureAlgorithm
+	}{
+		{"RSA-2048 issuer", 2048, x509.SHA256WithRSA},
+		{"RSA-3072 issuer", 3072, x509.SHA256WithRSA},
+		{"RSA-3072 issuer with PSS", 3072, x509.SHA256WithRSAPSS},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// The signature value is as long as the issuer's modulus.
+			issuerKey, err := rsa.GenerateKey(rand.Reader, test.bits)
+			require.NoError(t, err)
+			issuer, _ := issueCertificate(t, "RSA CA", true, issuerKey, nil, issuerKey, test.scheme)
+			_, der := issueCertificate(t, "leaf.example.test", false, p384, issuer, issuerKey, test.scheme)
+			signature := signatureOf(t, der)
+			assert.Empty(t, signature.Curve)
+			assert.Equal(t, test.bits, signature.KeyLengthBits)
+		})
+	}
+}
+
+func TestIssue289_BOMNamesTheSigningKeyOfASelfSignedCertificate(t *testing.T) {
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	root, rootDER := issueCertificate(t, "Root", true, p384, nil, p384, x509.ECDSAWithSHA256)
+	_, leafDER := issueCertificate(t, "leaf.example.test", false, p256, root, p384, x509.ECDSAWithSHA256)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "root.der"), rootDER, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "leaf.der"), leafDER, 0o600))
+
+	bom, err := cyclonedx.NewBOMWithMetadata(cyclonedx.BOMVersion17)
+	require.NoError(t, err)
+	require.NoError(t, (&Plugin{}).UpdateBOM17(filesystem.NewPlainFilesystem(dir), bom))
+
+	// The signature component of each certificate, by the file it was found in.
+	signatures := make(map[string]cdx.Component)
+	for _, component := range *bom.Components {
+		if strings.HasSuffix(component.Name, "-SHA-256") {
+			signatures[(*component.Evidence.Occurrences)[0].Location] = component
+		}
+	}
+	require.Len(t, signatures, 2)
+	assert.Equal(t, "ECDSA-secp384r1-SHA-256", signatures["root.der"].Name)
+	assert.Equal(t, "secg/secp384r1", signatures["root.der"].CryptoProperties.AlgorithmProperties.EllipticCurve)
+	assert.Equal(t, "ECDSA-SHA-256", signatures["leaf.der"].Name)
+	assert.Empty(t, signatures["leaf.der"].CryptoProperties.AlgorithmProperties.EllipticCurve)
 }
 
 func TestCertificateMLKEMSubjectPublicKey(t *testing.T) {

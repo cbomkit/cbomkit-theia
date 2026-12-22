@@ -85,6 +85,9 @@ func describeCertificate(cert *x509.Certificate, path string) (cryptography.Cert
 		keyAlgorithm.Curve = publicKey.Algorithm.Curve
 	}
 
+	// Record the signing key's parameters where the certificate itself shows them.
+	signature = withSigningKey(signature, cert, keyAlgorithm)
+
 	// Resolve names for certificates that put the subject or issuer in other DN attributes.
 	return cryptography.Certificate{
 		Path:         path,
@@ -97,6 +100,48 @@ func describeCertificate(cert *x509.Certificate, path string) (cryptography.Cert
 		KeyAlgorithm: keyAlgorithm,
 		PublicKey:    *publicKey,
 	}, nil
+}
+
+// withSigningKey adds the size, and for ECDSA the curve, of the key that signed the certificate
+// when they can be observed without the issuer's certificate. A certificate whose signature
+// verifies with its own key was signed by that key. An RSA signature is as long as the signing
+// key's modulus. Anything else leaves the signature as it was.
+func withSigningKey(signature cryptography.Algorithm, cert *x509.Certificate, subjectKey cryptography.Algorithm) cryptography.Algorithm {
+	rsaSignature := isRSASignature(cert.SignatureAlgorithm)
+	if !rsaSignature && !isECDSASignature(cert.SignatureAlgorithm) {
+		return signature
+	}
+
+	// Subject equal to issuer is not enough: a CA can issue a certificate under its own name.
+	// CheckSignatureFrom is not used because it refuses a self-signed certificate without CA:TRUE.
+	if cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) == nil {
+		signature.KeyLengthBits = subjectKey.KeyLengthBits
+		signature.Curve = subjectKey.Curve
+		return signature
+	}
+
+	if rsaSignature && len(cert.Signature) > 0 {
+		signature.KeyLengthBits = len(cert.Signature) * 8
+	}
+	return signature
+}
+
+func isRSASignature(algorithm x509.SignatureAlgorithm) bool {
+	switch algorithm {
+	case x509.MD2WithRSA, x509.MD5WithRSA, x509.SHA1WithRSA,
+		x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
+		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS:
+		return true
+	}
+	return false
+}
+
+func isECDSASignature(algorithm x509.SignatureAlgorithm) bool {
+	switch algorithm {
+	case x509.ECDSAWithSHA1, x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
+		return true
+	}
+	return false
 }
 
 func commonNameOrDistinguishedName(name pkix.Name) string {

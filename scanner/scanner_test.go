@@ -248,12 +248,13 @@ func TestScanWritesPBES2KeysAndRSAPSSCertificate(t *testing.T) {
 			require.ElementsMatch(t, []string{certPath, publicKeyPath}, publicKeyPaths)
 
 			// Check the RSA-PSS padding and dependencies in both emitted BOMs.
-			const signatureName = "RSA-PSS-SHA-256-MGF1-32"
+			// The certificate is self-signed, so its signature carries the size of its own key.
+			const signatureName = "RSA-PSS-SHA-256-MGF1-32-2048"
 			require.Contains(t, byName, signatureName)
 			signature := byName[signatureName]
 			signatureAlgorithm := signature.CryptoProperties.AlgorithmProperties
 			require.Equal(t, cdx.CryptoPaddingOther, signatureAlgorithm.Padding)
-			require.Empty(t, signatureAlgorithm.ParameterSetIdentifier)
+			require.Equal(t, "2048", signatureAlgorithm.ParameterSetIdentifier)
 			require.Contains(t, byName, subjectName)
 			properties := byName[subjectName].CryptoProperties.CertificateProperties
 			if version == cyclonedx.BOMVersion16 {
