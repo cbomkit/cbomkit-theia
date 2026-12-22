@@ -402,6 +402,62 @@ func TestCertificateRSAPSSSignatureParts(t *testing.T) {
 	}
 }
 
+func TestIssue287_CertificateNamesAndSerialNumber(t *testing.T) {
+	// Two CA certificates that share a common name and differ in organization and serial number.
+	dir := t.TempDir()
+	serials := map[string]*big.Int{
+		"a.der": big.NewInt(1),
+		"b.der": new(big.Int).SetBytes([]byte{0x0a, 0x1b, 0xff, 0x00, 0x7c}),
+	}
+	organizations := map[string]string{"a.der": "Org A", "b.der": "Org B"}
+	for file, serial := range serials {
+		publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		certificate := &x509.Certificate{
+			SerialNumber: serial,
+			Subject:      pkix.Name{Organization: []string{organizations[file]}, CommonName: "Issuing CA"},
+			NotBefore:    time.Unix(0, 0),
+			NotAfter:     time.Unix(86400, 0),
+		}
+		der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, publicKey, privateKey)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), der, 0o600))
+	}
+
+	plugin := &Plugin{}
+	for _, test := range []struct {
+		version cyclonedx.BOMVersion
+		update  func(filesystem.Filesystem, *cdx.BOM) error
+		serials map[string]string
+	}{
+		// 1.6 has no field for the serial number.
+		{cyclonedx.BOMVersion16, plugin.UpdateBOM16, map[string]string{"a.der": "", "b.der": ""}},
+		{cyclonedx.BOMVersion17, plugin.UpdateBOM17, map[string]string{"a.der": "01", "b.der": "0A1BFF007C"}},
+	} {
+		t.Run(string(test.version), func(t *testing.T) {
+			bom, err := cyclonedx.NewBOMWithMetadata(test.version)
+			require.NoError(t, err)
+			require.NoError(t, test.update(filesystem.NewPlainFilesystem(dir), bom))
+
+			found := 0
+			for _, component := range *bom.Components {
+				if component.CryptoProperties.AssetType != cdx.CryptoAssetTypeCertificate {
+					continue
+				}
+				found++
+				file := (*component.Evidence.Occurrences)[0].Location
+				properties := component.CryptoProperties.CertificateProperties
+				// The component keeps the common name; the name fields tell the two apart.
+				assert.Equal(t, "Issuing CA", component.Name)
+				assert.Equal(t, "CN=Issuing CA,O="+organizations[file], properties.SubjectName)
+				assert.Equal(t, "CN=Issuing CA,O="+organizations[file], properties.IssuerName)
+				assert.Equal(t, test.serials[file], properties.SerialNumber)
+			}
+			assert.Equal(t, 2, found)
+		})
+	}
+}
+
 func TestCertificateMLKEMSubjectPublicKey(t *testing.T) {
 	// Reuse the synthetic ML-KEM SPKI from the standalone key tests.
 	raw, err := os.ReadFile("../../../testdata/pqc_key/dir/mlkem768_public.pem")

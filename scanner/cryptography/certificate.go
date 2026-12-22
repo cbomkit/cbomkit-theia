@@ -22,8 +22,10 @@ import "time"
 type Certificate struct {
 	Path         string
 	Format       string
-	Subject      string
-	Issuer       string
+	Subject      string // The common name, or the distinguished name when there is none.
+	SubjectDN    string // RFC 4514 string of the full subject name.
+	IssuerDN     string // RFC 4514 string of the full issuer name.
+	SerialNumber string // Uppercase hex, two digits per byte, as `openssl x509 -serial` prints it.
 	NotBefore    time.Time
 	NotAfter     time.Time
 	Signature    Algorithm

@@ -44,8 +44,8 @@ func (m Mapper) Certificate(finding cryptography.Certificate) ([]cdx.Component, 
 	keyAlgorithm := m.algorithmComponent(finding.KeyAlgorithm, evidence)
 	publicKey := m.keyComponent(finding.PublicKey, evidence)
 	certificate := &cdx.CertificateProperties{
-		SubjectName:       finding.Subject,
-		IssuerName:        finding.Issuer,
+		SubjectName:       finding.SubjectDN,
+		IssuerName:        finding.IssuerDN,
 		NotValidBefore:    finding.NotBefore.Format(time.RFC3339),
 		NotValidAfter:     finding.NotAfter.Format(time.RFC3339),
 		CertificateFormat: finding.Format,
@@ -63,6 +63,7 @@ func (m Mapper) Certificate(finding cryptography.Certificate) ([]cdx.Component, 
 		material.AlgorithmRef = cdx.BOMReference(keyAlgorithm.BOMRef)
 	case cyclonedx.BOMVersion17:
 		certificate.CertificateFileExtension = extension
+		certificate.SerialNumber = finding.SerialNumber
 		var related []cdx.RelatedCryptographicAsset
 		if signatureRef != "" {
 			related = append(related, cdx.RelatedCryptographicAsset{Type: "algorithm", Ref: string(signatureRef)})

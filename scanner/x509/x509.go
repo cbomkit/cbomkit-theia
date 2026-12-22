@@ -20,9 +20,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	goerrors "errors"
 	"fmt"
+	"math/big"
 	"slices"
+	"strings"
 
 	"github.com/cbomkit/cbomkit-theia/scanner/cryptography"
 	"github.com/cbomkit/cbomkit-theia/scanner/errors"
@@ -90,13 +93,31 @@ func describeCertificate(cert *x509.Certificate, path string) (cryptography.Cert
 		Path:         path,
 		Format:       "X.509",
 		Subject:      commonNameOrDistinguishedName(cert.Subject),
-		Issuer:       commonNameOrDistinguishedName(cert.Issuer),
+		SubjectDN:    cert.Subject.String(),
+		IssuerDN:     cert.Issuer.String(),
+		SerialNumber: serialNumberHex(cert.SerialNumber),
 		NotBefore:    cert.NotBefore,
 		NotAfter:     cert.NotAfter,
 		Signature:    signature,
 		KeyAlgorithm: keyAlgorithm,
 		PublicKey:    *publicKey,
 	}, nil
+}
+
+// serialNumberHex formats a serial number as `openssl x509 -serial` does: uppercase hex with two
+// digits per byte, and a leading minus sign for the negative serials some old certificates carry.
+func serialNumberHex(serial *big.Int) string {
+	if serial == nil {
+		return ""
+	}
+	digits := "00"
+	if magnitude := serial.Bytes(); len(magnitude) > 0 {
+		digits = strings.ToUpper(hex.EncodeToString(magnitude))
+	}
+	if serial.Sign() < 0 {
+		return "-" + digits
+	}
+	return digits
 }
 
 func commonNameOrDistinguishedName(name pkix.Name) string {
