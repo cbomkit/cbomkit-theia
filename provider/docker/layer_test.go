@@ -19,17 +19,22 @@ package docker
 import (
 	"archive/tar"
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	logtest "github.com/sirupsen/logrus/hooks/test"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -156,4 +161,82 @@ func TestLayer_WalkDirSkipping(t *testing.T) {
 	assert.Contains(t, asked, "/vendor")
 	assert.NotContains(t, walked, "/vendor/lib.go")
 	assert.Len(t, walked, len(testFiles)-1)
+}
+
+func newImageFromTarball(t *testing.T, headers []*tar.Header) Layer {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, h := range headers {
+		require.NoError(t, tw.WriteHeader(h))
+	}
+	require.NoError(t, tw.Close())
+
+	layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(buf.Bytes())), nil
+	})
+	require.NoError(t, err)
+	img, err := mutate.AppendLayers(empty.Image, layer)
+	require.NoError(t, err)
+
+	archive := filepath.Join(t.TempDir(), "image.tar")
+	require.NoError(t, tarball.WriteToFile(archive, name.MustParseReference("test:latest"), img))
+	image, err := GetImage("docker-archive:" + archive)
+	require.NoError(t, err)
+	t.Cleanup(image.TearDown)
+	return GetSquashedFilesystem(image).(Layer)
+}
+
+func TestLayer_WalkDirSymlinks(t *testing.T) {
+	layer := newImageFromTarball(t, []*tar.Header{
+		{Name: "usr/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "usr/lib/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "usr/lib/cert.pem", Typeflag: tar.TypeReg, Mode: 0o644},
+		{Name: "lib", Typeflag: tar.TypeSymlink, Linkname: "usr/lib"},
+		{Name: "usr/lib/cert-link.pem", Typeflag: tar.TypeSymlink, Linkname: "cert.pem"},
+		{Name: "loop/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "loop/up", Typeflag: tar.TypeSymlink, Linkname: ".."},
+		{Name: "loop/root", Typeflag: tar.TypeSymlink, Linkname: "/"},
+		{Name: "loop/a", Typeflag: tar.TypeSymlink, Linkname: "b"},
+		{Name: "loop/b", Typeflag: tar.TypeSymlink, Linkname: "a"},
+	})
+
+	hook := logtest.NewGlobal()
+	t.Cleanup(hook.Reset)
+
+	type result struct {
+		walked []string
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		var walked []string
+		err := layer.WalkDir(func(p string) error {
+			walked = append(walked, p)
+			return nil
+		})
+		done <- result{walked, err}
+	}()
+
+	select {
+	case r := <-done:
+		require.NoError(t, r.err)
+		assert.ElementsMatch(t, []string{"/usr/lib/cert.pem"}, r.walked)
+	case <-time.After(30 * time.Second):
+		t.Fatal("walk did not finish")
+	}
+
+	var warned []string
+	for _, entry := range hook.AllEntries() {
+		if entry.Level <= logrus.WarnLevel {
+			warned = append(warned, fmt.Sprint(entry.Message, entry.Data))
+		}
+	}
+	assert.Condition(t, func() bool {
+		for _, w := range warned {
+			if strings.Contains(w, "/loop/a") || strings.Contains(w, "/loop/b") {
+				return true
+			}
+		}
+		return false
+	}, "a -> b -> a cycle should be reported, got %v", warned)
 }

@@ -90,6 +90,11 @@ func (plainFilesystem PlainFilesystem) WalkDirSkipping(fn FilePathAnalysisFunc, 
 				log.WithField("path", path).Warn("Path disappeared or changed type during walk, skipping")
 				return nil
 			}
+			// Any other error will skip the path but continue reading
+			if path != plainFilesystem.rootPath {
+				log.WithField("path", path).WithError(err).Warn("Cannot read path, skipping")
+				return nil
+			}
 			return err
 		}
 
@@ -99,12 +104,21 @@ func (plainFilesystem PlainFilesystem) WalkDirSkipping(fn FilePathAnalysisFunc, 
 
 		// Only regular files can be scanned; for example opening a FIFO would make open() never return
 		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		switch {
+		case goerrors.Is(err, syscall.ELOOP):
+			log.WithField("path", path).Warn("Symlink cycle: link does not resolve, skipping")
+			return nil
+		case goerrors.Is(err, fs.ErrNotExist):
+			log.WithField("path", path).Debug("Dangling symlink, skipping")
+			return nil
+		case err != nil:
+			log.WithField("path", path).WithError(err).Warn("Cannot get status of file, skipping")
+			return nil
+		case !info.Mode().IsRegular():
 			return nil
 		}
 
 		relativePath, err := filepath.Rel(plainFilesystem.rootPath, path)
-
 		if err != nil {
 			return err
 		}
