@@ -48,22 +48,29 @@ func (layer Layer) WalkDir(fn filesystem.FilePathAnalysisFunc) error {
 
 // WalkDirSkipping Walk all files in the layer using fn without reading directories for which skipDir returns true.
 // A nil skipDir will walk everything.
+//
+// Symbolic links are neither visited nor descended into, so every file is reached once, through its real path. A
+// link to an ancestor directory, as pnpm creates in node_modules, would otherwise loop the walk until it reaches
+// stereoscope's depth limit. The link options leave out FollowBasenameLinks: with it, the walker hands over the
+// link's target, so a link to a directory could not be told apart from the directory itself.
 func (layer Layer) WalkDirSkipping(fn filesystem.FilePathAnalysisFunc, skipDir func(path string) bool) error {
-	var conditions *filetree.WalkConditions
-	if skipDir != nil {
-		conditions = &filetree.WalkConditions{
-			ShouldContinueBranch: func(path file.Path, f filenode.FileNode) bool {
-				if f.FileType != file.TypeDirectory {
-					return true
-				}
+	conditions := &filetree.WalkConditions{
+		LinkOptions: []filetree.LinkResolutionOption{filetree.DoNotFollowDeadBasenameLinks},
+		ShouldContinueBranch: func(path file.Path, f filenode.FileNode) bool {
+			switch {
+			case f.FileType == file.TypeSymLink:
+				return false
+			case skipDir == nil || f.FileType != file.TypeDirectory:
+				return true
+			default:
 				return !skipDir(string(path))
-			},
-		}
+			}
+		},
 	}
 
 	return layer.SquashedTree.Walk(
 		func(path file.Path, f filenode.FileNode) error {
-			if f.FileType == file.TypeDirectory {
+			if f.FileType == file.TypeDirectory || f.FileType == file.TypeSymLink {
 				return nil
 			}
 
